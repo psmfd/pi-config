@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# install-expertise-runtime.sh — install the A2/P3 digest-attested Linux ARM64
-# expertise runtime generation (ADR-0156, ADR-0157, ADR-0158).
+# install-expertise-runtime.sh — install or migrate the A2/P3-P5
+# digest-attested Linux ARM64 expertise generation (ADR-0156/0157/0160).
 #
 # Usage:
 #   scripts/install-expertise-runtime.sh                 install or revalidate

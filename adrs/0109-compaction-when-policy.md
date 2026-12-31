@@ -10,6 +10,21 @@ date: 2026-07-20
 **Amends:** [ADR-0019](0019-compaction-optimizer-extension.md) § charter — the extension now owns compaction *timing* alongside summary *construction* (supersession by addition: a third forward-pointer blockquote in ADR-0019; original prose unchanged)
 **Related:** pi_config #677 (delivery issue), #244/[ADR-0107](0107-compaction-hybrid-relative-token-gate.md) (prerequisite: window-relative input gate keeps policy-triggered compactions air-gapped), #254/[ADR-0108](0108-compaction-output-shrink-ladder.md) (bounded output), #772 (unified optimization-layer state — `shared/phase-state.ts` is its expected foundation), [ADR-0094](0094-local-llm-role-lever.md)/[ADR-0106](0106-payload-tuner-extension.md) (user-layer-only trust posture for local-LLM levers), psmfd/local-llm#44 + workhorse-probes (motivating measurements: ~24.6 s cold vs ~7 s warm prefill on the M5 Max host)
 
+> **Re-verified (2026-09-09, pi `v0.85.1-psmfd.1` bump, #1127):**
+> every row of § Contracts we rely on holds. Row 2 gained an additive
+> observable: a cancelled threshold compaction now also emits the new
+> `session_compact_failed` event (upstream 0.84.3); no session state is
+> mutated. Record: `notes/pi-runtime-behavioural-reverification.md`.
+>
+> **Amended by [ADR-0161](0161-compaction-in-run-threshold-adoption.md)**
+> (2026-09-09): pi v0.85.1-psmfd.1 also re-checks the threshold between a
+> completed tool batch and the next assistant response inside the same agent
+> run, so § Contracts row 2's "after every `agent_end`" and § Deferral ceiling
+> arithmetic's "roughly 1–3 turns" are re-derived there (per continuing tool
+> batch; defaults unchanged). Row 3 is unchanged and binding. ADR-0161 also
+> records the agent-run bracket that labels in-run fires and the ledger fields
+> that record them.
+
 ## Context and Problem Statement
 
 compaction-optimizer controlled only *how* a compaction summarizes; *when*

@@ -8,15 +8,15 @@ This rule is the **specification** for the secrets guard. The implementation is 
 
 ## What the guard blocks
 
-The guard scans every staged file (via `git diff --cached --name-only --diff-filter=ACM`), skips binary files (detected via `git diff --numstat`), and caps each scan at 512 KB. It then applies these checks:
+The Git hook lists staged changes with NUL-delimited `git diff --cached --numstat --no-renames`. Copy and rename destinations appear as additions. For binary diffs it compares the staged file against an empty tree so a binary predecessor cannot hide new text. It reads stage zero with `git cat-file blob` and checks up to 512 KiB per text file. Staged edits remain visible even after local cleanup. A valid vault header still requires a content check. Inspection errors block the commit.
 
-- **Vault-naming pattern + missing header** — files whose basename contains `vault` and ends `.yml`/`.yaml` (`**/*vault*.yml`, `**/*vault*.yaml` — 'vault' anywhere in the basename, ADR-0111), plus `**/host_vars/*/vault*` and `**/group_vars/*/vault*`, whose first line does not match `^\$ANSIBLE_VAULT;[0-9]+\.[0-9]+;[A-Z0-9]+` (covers vault format 1.1 and 1.2 with vault IDs)
+- YAML paths containing `vault` and paths matching `**/host_vars/*/vault*` or `**/group_vars/*/vault*` require an Ansible Vault header on the first line. The path patterns span directories.
 - **PEM private-key headers** — `-----BEGIN (RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED |)PRIVATE KEY` (the `ENCRYPTED` alternative covers PKCS#8, RFC 5958)
 - **AWS access key IDs** — `AKIA|ASIA|ABIA|ACCA` followed by 16 uppercase alphanumerics
 - **GitHub tokens** — `gh[oprsu]_[A-Za-z0-9]{36,}` (all five documented prefixes, open-ended body) and `github_pat_[A-Za-z0-9_]{82,}` (fine-grained PAT)
-- **Signed JWTs** — three dot-separated base64url segments, header and payload both starting `eyJ`, with each suffix/signature bounded to 10–4000 characters (ADR-095/#64; unsigned/alg:none deliberately out of scope)
+- **Signed JWTs** — three dot-separated base64url segments, header and payload both starting `eyJ`, with at least 10 characters after each prefix and at least 10 in the signature (ADR-095/#64; unsigned/alg:none deliberately out of scope)
 - **`Authorization: Bearer` literals** — 20+ contiguous token characters after the scheme (format placeholders like `%s`/`$VAR` never reach the bound)
-- **Sensitive file basenames** — `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, the FIDO2 hardware-backed `id_ecdsa_sk`/`id_ed25519_sk` (OpenSSH 8.2+; ADR-0111), plus `.pem` variants; also any `*.pem` or `*.key` file outside skip patterns
+- **Sensitive file basenames** (case-insensitive `.pem` and `.key` extensions) — `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, the FIDO2 hardware-backed `id_ecdsa_sk`/`id_ed25519_sk` (OpenSSH 8.2+; ADR-0111), plus `.pem` variants; also any `*.pem` or `*.key` file outside skip patterns
 
 The guard does NOT detect inline `!vault |` scalars in partially-encrypted YAML files — that gap requires semantic YAML parsing and is out of scope.
 
@@ -35,16 +35,18 @@ The allowlist file accepts one path glob per line. Lines starting with `#` and b
 ## Skip patterns (the guard does not scan)
 
 - Files matching `*.example`, `*.sample`, `*.template`, `*.j2`
-- Paths under `molecule/`, `tests/`, `spec/`, `fixtures/`
-- Binary files (detected via `git diff --numstat`)
-- Files staged for deletion (excluded by `--diff-filter=ACM`)
+- Paths under `molecule/`
+- Binary content as classified by Git. Sensitive filenames and vault headers are still checked.
+- Deletions and submodule pointers
+
+Tests, specs and fixtures are scanned. Prefer placeholders. For a verified false positive, allowlist the exact path.
 
 ## Two layers of enforcement
 
 1. **Git pre-commit hook** — a `hooks/secrets-guard.sh` (delivered by Phase C) that `setup.sh` symlinks into `.git/hooks/pre-commit` for opt-in repos. Runs on every `git commit` regardless of pi.
 2. **Pi extension `tool_call` handler** — one handler branching on `toolName` (`write`/`edit`/`artifact_review` content scans; `bash` command scans), plus a `session_start` handler that announces the `SKIP_SECRETS_GUARD=1` bypass. Same patterns applied to model-driven writes and bash invocations, blocking before the write reaches disk. Scoped at the session level.
 
-Both layers must agree on detector semantics, overrides, and skip rules. The pattern copies are deliberate lockstep duplicates (ADR-0071/0088 — the extension must stay import-free for standalone mirroring). The TypeScript layers use V8's bounded JWT regex; the Bash hook uses explicit bounded length checks because BSD grep rejects interval maxima above 255. `validate.sh` gates the common fragments, engine-specific JWT invariants, and behavioral boundary tests (§6b-bis), plus vault-naming/sensitive-basename parity across the two enforcement layers (§6b-ter, ADR-0111). Missing scanner commands, input failures, invalid scanner expressions, and other scanner statuses above `1` are environment failures: the hook emits an actionable diagnostic and exits `2` rather than treating the file as clean.
+Standalone installations keep local detector copies. The validation gate checks shared patterns and engine-specific JWT expressions. JavaScript starts once per base64url run to avoid repeated scans from nested prefixes. Git uses one grep pass over the staged prefix. Neither detector imposes a 4,000-character segment ceiling.
 
 ## When this rule applies
 

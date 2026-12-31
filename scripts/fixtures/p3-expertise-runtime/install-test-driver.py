@@ -47,7 +47,7 @@ def main() -> int:
     except ValueError:
         print("ERROR P3 fixture root and archive must remain under the isolated test HOME", file=sys.stderr)
         return 2
-    fixture_manifest = (args.implementation.resolve().parent.parent / "agent/vendor/expertise-runtime/linux-arm64-v1.json")
+    trusted_manifest_dir = args.implementation.resolve().parent.parent / "agent/vendor/expertise-runtime"
     trusted_manifests = args.trusted_manifest or [args.manifest]
     for manifest in [args.manifest, *trusted_manifests]:
         manifest_under_home = True
@@ -55,7 +55,12 @@ def main() -> int:
             manifest.resolve(strict=False).relative_to(home)
         except ValueError:
             manifest_under_home = False
-        if not manifest_under_home and manifest.resolve() != fixture_manifest:
+        manifest_checked_in = True
+        try:
+            manifest.resolve().relative_to(trusted_manifest_dir)
+        except ValueError:
+            manifest_checked_in = False
+        if not manifest_under_home and not manifest_checked_in:
             print("ERROR P3 fixture manifest is outside the isolated fixture inputs", file=sys.stderr)
             return 2
 

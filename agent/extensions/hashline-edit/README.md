@@ -34,18 +34,19 @@ a routine bump.
 | 1 | `src/merge.ts`, `src/edit-diff.ts`, `vendor/jsdiff/` | npm `diff` dependency replaced by the vendored jsdiff 8.0.2 UMD bundle (`diff.cjs`, BSD-3-Clause, sha256 in `vendor/jsdiff/CHECKSUMS`) behind a typed ESM wrapper — pi's jiti `tryNative:false` loader cannot import third-party npm packages (ADR-0099). `.cjs` extension forces CJS loading; the UMD wrapper defeats ESM named-export detection. |
 | 2 | `src/hashline/hash.ts`, `vendor/xxh32.ts` | npm `xxhashjs` dependency replaced by a first-party canonical xxHash32 (reference-vector-tested). Hashes are session-ephemeral, so cross-implementation equality is not load-bearing. |
 | 3 | `src/file-kind.ts`, `vendor/file-sniff.ts` | npm `file-type` dependency replaced by a minimal magic-byte sniffer (4 image types + common binary containers). Routing (text/image/binary) unchanged; unlisted binaries fall to the null-byte heuristic with a generic description. |
-| 4 | `index.ts` | `PI_HASHLINE_EDIT=0` (or `false`) off-switch: leaves core `read`/`edit`/`grep` untouched for the session. |
+| 4 | `index.ts` | `PI_HASHLINE_EDIT=0` (or `false`) diagnostic switch: before P5 activation it leaves core tools untouched; after persistent P5 activation it retains only the refusing P5-backed `edit` owner so built-in edit cannot bypass the boundary. |
 | 5 | `src/edit.ts`, `src/containment.ts` | Workspace containment on the mutation path (pi_config addition, ADR-0135): the symlink-resolved target must stay inside the realpath'd session cwd, and `.git/**` writes are refused. Core-tool parity note: core `edit` has no such restriction; this extension is deliberately stricter. |
 | 6 | `src/read.ts`, `src/grep.ts`, `src/edit.ts` | `@sinclair/typebox` import specifier → `typebox` (the name pi bundles and `extension-deps.sh` pins). |
 | 7 | `src/fs-write.ts`, `src/edit.ts` | Repo lint/typecheck conformance under `noUncheckedIndexedAccess` + type-aware ESLint: one non-null assertion, two non-Error rethrow wraps, one redundant cast removed. No behavior change beyond non-Error rethrow values being wrapped in `Error`. |
+| 8 | `index.ts`, `src/fs-write.ts`, `src/edit.ts` | A2/P5 final mutation boundary (ADR-0160): once generation v2 is activated, every changing operation delegates to the digest-attested, Landlock-confined worker with the session cwd as its sole workspace grant. Missing, invalid, disabled, or substituted P5 state keeps a refusing edit owner. Multiply linked targets are always refused. |
 
 ## Env overrides (enumerated per extension conventions)
 
 | Variable | Effect |
 |---|---|
-| `PI_HASHLINE_EDIT=0` | Disable the extension for the session (no overrides registered). |
-| `PI_HASHLINE_ALLOW_OUTSIDE_CWD=1` | Permit mutation targets outside the session cwd (matches core `edit`'s permissiveness). |
-| `PI_HASHLINE_ALLOW_GIT_WRITES=1` | Permit writes under `.git/` (refused by default). |
+| `PI_HASHLINE_EDIT=0` | Before P5 activation, disable the extension. After activation, retain a refusing P5-backed edit owner while leaving read/grep disabled. |
+| `PI_HASHLINE_ALLOW_OUTSIDE_CWD=1` | Before P5 activation, permit mutations outside the session cwd. After activation the worker always enforces the workspace boundary. |
+| `PI_HASHLINE_ALLOW_GIT_WRITES=1` | Permit writes under `.git/` before and after P5 activation. The workspace boundary still applies after activation. |
 | `PI_HASHLINE_DEBUG=1` | Upstream: notify "Hashline Edit mode active" at session start. |
 
 Upstream also reads an optional `hashline.json` (hash length, grep toggle,
@@ -58,11 +59,15 @@ replaceText toggle) — see `src/config.ts`.
   snapshot three-way merge (`fuzzFactor` 0) may transparently recover
   distant drift; on any ambiguity it fails closed to the rejection.
 - **Containment breach** (`[E_CONTAINMENT]`) — outside-cwd or `.git/**`
-  mutation targets are refused with the operator override named in the
-  message. Read paths are never restricted.
+  mutation targets are refused by default. Only the outside-cwd override expires
+  at P5 activation. The separate `.git/**` override remains effective inside
+  the workspace. Read paths are never restricted.
 - **No-op loops** (`[E_NOOP_LOOP]`) / **duplicate payloads**
   (`[E_DUPLICATE_EDIT]`) — escalating rejections that break model retry
   loops.
+- **Multiply linked target** (`[P5_LINKS]`) — always refused. Once a P5
+  generation is present, invalid, disabled, stale, or substituted boundary state
+  also refuses instead of falling back to in-process mutation.
 
 ## secrets-guard interplay
 
@@ -79,6 +84,8 @@ tests — see that README's "Tool-call coverage" section.
 `scripts/test-hashline-edit.sh` runs `test/*.test.ts` (node:test via pinned
 tsx): xxh32 reference vectors, ported upstream hash/apply cases, three-way
 merge through the vendored jsdiff, the magic-byte sniffer, containment
-(including symlink escape and both overrides), and registration/off-switch.
+(including symlink escape and both overrides), registration/off-switch, and
+P5's final-worker delegation. `scripts/test-p5-final-mutation-boundary.sh` owns
+the bounded-worker, strict-wrapper, installed-owner, and disk-state evidence.
 The upstream vitest suite is not vendored — upstream CI validates the pinned
 tag; this suite covers the patched integration surface.

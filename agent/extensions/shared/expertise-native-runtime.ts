@@ -80,17 +80,16 @@ const modeOf = (metadata: Stats): number => metadata.mode & 0o7777;
 
 /**
  * The only approved P4 policy. The installed selector and manifest must hash to
- * the digests pinned here; a second generation needs its own policy and the
- * generation-identity work tracked in #1102 and #1105 before it can be selected.
+ * the P5 schema-v2 generation selected under ADR-0160's full-manifest identity.
  */
 export const PRODUCTION_NATIVE_POLICY: NativePolicy = Object.freeze({
-  generation: "v1-linux-arm64-sqlite-vec-v0.1.9-0b84cbd06418",
-  manifestSha256: "d55c4704f873bd1e386cb37dbb34cdab1f910e178528b10538ec9fcdd6dadbb2",
-  selectorSha256: "f2de195583b7d7038c721978a3916881ecf989ad759d7810475fb6198bc2a4c6",
+  generation: "v2-linux-arm64-expertise-runtime-dbf79ed36c67",
+  manifestSha256: "dd22af55879150a059a718f4c5ec55d8aab67e6544ffa70744e1160c26071ba9",
+  selectorSha256: "552b89be8574eb3bc5f293681808cfe416695734407f12f94583d0b459e349a2",
   platform: Object.freeze({ os: "linux", arch: "arm64" }),
-  compatibility: Object.freeze({ pi: "v0.84.2-psmfd.1", bun: "1.3.10", sqlite: "3.51.2" }),
-  piExecutableRelativePath: ".cache/pi_config/pi-v0.84.2-psmfd.1/pi/pi",
-  piExecutableSha256: "f7fe24a7b54249bd25c94e4f00635325606c823a2cfe6ae6798e653c33fcf55a",
+  compatibility: Object.freeze({ pi: "v0.85.1-psmfd.1", bun: "1.3.10", sqlite: "3.51.2" }),
+  piExecutableRelativePath: ".cache/pi_config/pi-v0.85.1-psmfd.1/pi/pi",
+  piExecutableSha256: "71fdf7c8aacb6c7e30f8fbee720df89e3a4d8e64a05eb01dd3192ef22cadd901",
   glibc: "2.41",
   artifact: Object.freeze({
     path: "native/sqlite-vec/vec0.so",
@@ -227,6 +226,31 @@ const assertInventory = (path: string, expected: readonly string[], code: string
   const unexpected = actual.filter((name) => !wanted.includes(name)).map((name) => `unexpected ${JSON.stringify(name)}`);
   const missing = wanted.filter((name) => !actual.includes(name)).map((name) => `missing ${JSON.stringify(name)}`);
   fail(code, [...unexpected, ...missing].join(", "));
+};
+
+const assertManifestInventory = (generationRoot: string, paths: readonly string[], uid: number): void => {
+  const children = new Map<string, Set<string>>([["", new Set(["manifest.json"])]]);
+  for (const rawPath of paths) {
+    if (!/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(rawPath)) fail("P4_MANIFEST_FILES");
+    const parts = rawPath.split("/");
+    let parent = "";
+    for (let index = 0; index < parts.length; index += 1) {
+      const name = parts[index];
+      if (!name) fail("P4_MANIFEST_FILES");
+      const set = children.get(parent) ?? new Set<string>();
+      set.add(name);
+      children.set(parent, set);
+      if (index < parts.length - 1) {
+        parent = parent ? `${parent}/${name}` : name;
+        if (!children.has(parent)) children.set(parent, new Set());
+      }
+    }
+  }
+  for (const [directory, names] of children) {
+    const absolute = directory ? join(generationRoot, ...directory.split("/")) : generationRoot;
+    if (directory) inspectDirectory(absolute, uid, 0o700, "P4_GENERATION_PATH");
+    assertInventory(absolute, [...names], "P4_GENERATION_INVENTORY");
+  }
 };
 
 interface LoadSegment { offset: number; vaddr: number; filesz: number; }
@@ -466,34 +490,45 @@ const preflightInstalledRuntime = (options: PreflightTestOptions): VerifiedNativ
   const selectorBytes = readVerifiedFile(selectorPath, uid, 0o600, 4096, "P4_SELECTOR");
   if (sha256(selectorBytes) !== policy.selectorSha256) fail("P4_SELECTOR_DIGEST");
   const selector = exactKeys(parseJson(selectorBytes, "P4_SELECTOR_JSON"), ["generation", "manifestSha256", "schemaVersion"], "P4_SELECTOR_SCHEMA");
-  if (selector.schemaVersion !== 1 || selector.generation !== policy.generation || selector.manifestSha256 !== policy.manifestSha256) fail("P4_SELECTOR_POLICY");
+  if (selector.schemaVersion !== 2 || selector.generation !== policy.generation || selector.manifestSha256 !== policy.manifestSha256) fail("P4_SELECTOR_POLICY");
 
   const generations = join(root, "generations");
-  // Exactly one generation: the installer does not prune superseded ones yet (#1105).
+  // P5 prunes superseded trusted generations only after atomic v2 selection.
   assertInventory(generations, [policy.generation], "P4_GENERATIONS_INVENTORY");
   const generationRoot = join(generations, policy.generation);
   inspectDirectory(generationRoot, uid, 0o700, "P4_GENERATION");
-  const nativeRoot = join(generationRoot, "native");
-  const sqliteVecRoot = join(nativeRoot, "sqlite-vec");
-  inspectDirectory(nativeRoot, uid, 0o700, "P4_GENERATION_PATH");
-  inspectDirectory(sqliteVecRoot, uid, 0o700, "P4_GENERATION_PATH");
-  assertInventory(generationRoot, ["manifest.json", "native"], "P4_GENERATION_INVENTORY");
-  assertInventory(nativeRoot, ["sqlite-vec"], "P4_GENERATION_INVENTORY");
-  assertInventory(sqliteVecRoot, ["vec0.so"], "P4_GENERATION_INVENTORY");
 
   const manifestPath = join(generationRoot, "manifest.json");
   inspectFile(manifestPath, uid, 0o600, "P4_MANIFEST");
-  const manifestBytes = readVerifiedFile(manifestPath, uid, 0o600, 64 * 1024, "P4_MANIFEST");
+  const manifestBytes = readVerifiedFile(manifestPath, uid, 0o600, 128 * 1024, "P4_MANIFEST");
   if (sha256(manifestBytes) !== policy.manifestSha256) fail("P4_MANIFEST_DIGEST");
   const manifest = exactKeys(parseJson(manifestBytes, "P4_MANIFEST_JSON"), ["compatibility", "files", "generation", "platform", "schemaVersion", "source"], "P4_MANIFEST_SCHEMA");
   const manifestPlatform = exactKeys(manifest.platform, ["arch", "os"], "P4_MANIFEST_PLATFORM");
   const compatibility = exactKeys(manifest.compatibility, ["bun", "pi", "sqlite"], "P4_MANIFEST_COMPATIBILITY");
-  if (manifest.schemaVersion !== 1 || manifest.generation !== policy.generation || manifestPlatform.os !== policy.platform.os || manifestPlatform.arch !== policy.platform.arch) fail("P4_MANIFEST_POLICY");
+  if (manifest.schemaVersion !== 2 || manifest.generation !== policy.generation || manifestPlatform.os !== policy.platform.os || manifestPlatform.arch !== policy.platform.arch) fail("P4_MANIFEST_POLICY");
   if (compatibility.pi !== policy.compatibility.pi || compatibility.bun !== policy.compatibility.bun || compatibility.sqlite !== policy.compatibility.sqlite) fail("P4_MANIFEST_COMPATIBILITY");
-  if (!Array.isArray(manifest.files) || manifest.files.length !== 1) fail("P4_MANIFEST_FILES");
-  const manifestFiles = manifest.files as unknown[];
-  const artifactEntry = exactKeys(manifestFiles[0], ["archivePath", "mode", "path", "role", "sha256", "size", "version"], "P4_MANIFEST_FILES");
-  if (artifactEntry.path !== policy.artifact.path || artifactEntry.sha256 !== policy.artifact.sha256 || artifactEntry.size !== policy.artifact.size || artifactEntry.mode !== "0600" || artifactEntry.role !== "native-library" || artifactEntry.version !== policy.artifact.version) fail("P4_MANIFEST_ARTIFACT");
+  if (!Array.isArray(manifest.files) || manifest.files.length === 0) fail("P4_MANIFEST_FILES");
+  const manifestEntries = (manifest.files as unknown[])
+    .map((entry) => exactKeys(entry, ["archivePath", "mode", "path", "role", "sha256", "size", "version"], "P4_MANIFEST_FILES"));
+  const manifestPaths = manifestEntries.map((entry) => typeof entry.path === "string" ? entry.path : fail("P4_MANIFEST_FILES"));
+  assertManifestInventory(generationRoot, manifestPaths, uid);
+  for (const entry of manifestEntries) {
+    const entryPath = objectString(entry, "path", "P4_MANIFEST_FILES");
+    const entryMode = objectString(entry, "mode", "P4_MANIFEST_FILES");
+    const entrySha256 = objectString(entry, "sha256", "P4_MANIFEST_FILES");
+    const entrySizeValue = entry.size;
+    if (!/^0[67]00$/.test(entryMode) || !/^[0-9a-f]{64}$/.test(entrySha256)) fail("P4_MANIFEST_FILES");
+    if (typeof entrySizeValue !== "number" || !Number.isSafeInteger(entrySizeValue) || entrySizeValue <= 0) fail("P4_MANIFEST_FILES");
+    const entrySize = entrySizeValue as number;
+    if (entryPath === policy.artifact.path) continue;
+    const installedPath = join(generationRoot, ...entryPath.split("/"));
+    const installedMetadata = inspectFile(installedPath, uid, Number.parseInt(entryMode, 8), "P4_GENERATION_FILE");
+    if (installedMetadata.size !== entrySize || sha256(readFileSync(installedPath)) !== entrySha256) fail("P4_GENERATION_FILE_DIGEST");
+  }
+  const artifactCandidates = manifestEntries.filter((entry) => entry.path === policy.artifact.path);
+  if (artifactCandidates.length !== 1) fail("P4_MANIFEST_ARTIFACT");
+  const artifactEntry = artifactCandidates[0];
+  if (artifactEntry.sha256 !== policy.artifact.sha256 || artifactEntry.size !== policy.artifact.size || artifactEntry.mode !== "0600" || artifactEntry.role !== "native-library" || artifactEntry.version !== policy.artifact.version) fail("P4_MANIFEST_ARTIFACT");
 
   const artifactPath = join(generationRoot, policy.artifact.path);
   assertContained(artifactPath, generationRoot, "P4_ARTIFACT_CONTAINMENT");

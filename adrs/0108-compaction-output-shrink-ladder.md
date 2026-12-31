@@ -10,6 +10,15 @@ date: 2026-07-20
 **Amends:** [ADR-0019](0019-compaction-optimizer-extension.md) § Decision Outcome — deterministic builder output contract and mode taxonomy (supersession by addition: the original prose is unchanged; a forward-pointer blockquote there references this ADR)
 **Related:** pi_config #254 (delivery issue), #253 (`previousSummaryMaxChars` — the Carried-Forward rung reuses its mechanism), #244/[ADR-0107](0107-compaction-hybrid-relative-token-gate.md) (input-side gate; this ADR extends the same stable-`reason` promise), #775 (`details` model-visibility verification, filed from this design), #242 (path-taken notify this ADR extends)
 
+> **Amended by [ADR-0162](0162-split-turn-instruction-retention.md)**
+> (2026-09-09): rung 5 (`no-prefix`) no longer drops the user instruction
+> that opened a split turn. `renderUserTurns` renders the turn prefix's
+> opener and its later user-role messages as marked continuing ordinals at
+> every rung, and `## Turn Prefix (split turn)` carries only the remaining
+> assistant and tool-result messages. The cumulative ladder, the rung
+> vocabulary, the notify values, and § Unconditional changes' turn-#1
+> coupling requirement are unchanged.
+
 ## Context and Problem Statement
 
 `buildDeterministicSummary` had no output-side size check: every section

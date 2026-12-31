@@ -9,7 +9,7 @@
   "trackedFiles": {
     "index.ts": {
       "upstreamSha256": "94185fc00dd733c36c3d14b73b665957e9743db9f8dbe70502fa5be1b28e24db",
-      "localSha256": "e17b4f42ea1f218af774d6eb150e1177e905b8a386d1f1411cb9d2d4f65b635a",
+      "localSha256": "eaa1b3ffdf2da9bc117d6acf8455d362be4fb8673b66bb3fece45a29692d9ace",
       "state": "present"
     },
     "prompts/edit-guidelines.md": {
@@ -79,7 +79,7 @@
     },
     "src/edit.ts": {
       "upstreamSha256": "1c6ac0e078763cb9b31ce8d0c9c6741c22a029e95f2360e8f38c671b41e189b8",
-      "localSha256": "31c70ab7c559d7ac4d8578449e1329a0091a86ee65f18bc1aec37a02ec350eb7",
+      "localSha256": "f9ad396b1d761ca99f20c8afeb407f04783fa63a3f201cb8e22845ce9e7a29a2",
       "state": "present"
     },
     "src/file-kind.ts": {
@@ -89,7 +89,7 @@
     },
     "src/fs-write.ts": {
       "upstreamSha256": "f6d87042818a56ce13f99694c431f8d83ffc61482569e9e409fe9bfbbc64a55b",
-      "localSha256": "381d4973fa9f0716adca83c0af15f1b28c305be5a35b35b77d1036a827adb72d",
+      "localSha256": "82c7f23f59576996f5c77baddcae5be0b110b7bcba0d650363aa7ec3174ca76d",
       "state": "present"
     },
     "src/grep.ts": {

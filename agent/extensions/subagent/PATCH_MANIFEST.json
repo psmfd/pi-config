@@ -1,13 +1,13 @@
 {
   "manifestVersion": 2,
-  "pinnedPiVersion": "v0.84.2-psmfd.1",
+  "pinnedPiVersion": "v0.85.1-psmfd.1",
   "upstreamRelativePath": "examples/extensions/subagent",
   "trackedFiles": {
     "index.ts": {
-      "upstreamSha256": "a40c373c2defaaceddd158c7eb7c4b0d0922456a69e1427e3f2bed38a525757d",
+      "upstreamSha256": "4facaa61c9c781748dd000eb5d2ec0a75289986d1a6e11ce13971ca5653dc252",
       "localSha256": "da76d631ecef152fcbb8e2c1b092711d05de5efba5b730c329d72ddf4213f62a",
       "hunks": 31,
-      "netLines": 687
+      "netLines": 682
     },
     "agents.ts": {
       "upstreamSha256": "cc85ecd33b89aa575bea3d2a9a9da7654a6305da4de02e5041aa5342a1de29b4",
@@ -16,6 +16,6 @@
       "netLines": 206
     }
   },
-  "generatedAt": "2026-08-25T12:47:42Z",
+  "generatedAt": "2026-09-09T18:08:12Z",
   "note": "See agent/extensions/subagent/README.md for the patch table. Regenerate with: scripts/validate-subagent-drift.sh --regenerate"
 }

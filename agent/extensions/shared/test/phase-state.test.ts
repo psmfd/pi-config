@@ -2,6 +2,10 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
 	__clearAll,
+	__sessionCount,
+	agentRunActive,
+	agentRunEnded,
+	agentRunStarted,
 	armSelfCompact,
 	clearSession,
 	consumeSelfCompact,
@@ -98,4 +102,28 @@ test("phase-state: sessions are isolated and clearable", () => {
 	clearSession("a");
 	assert.equal(turnsSinceTaskTypeChange("a"), undefined);
 	assert.equal(subagentInFlight("b"), true);
+});
+
+test("phase-state: agent-run bracket opens on start, closes on end, unknown session is not in a run", () => {
+	assert.equal(agentRunActive("run"), false);
+	agentRunStarted("run");
+	assert.equal(agentRunActive("run"), true);
+	agentRunEnded("run");
+	assert.equal(agentRunActive("run"), false);
+	// Idempotent: a second end (the agent_settled backstop) is a no-op.
+	agentRunEnded("run");
+	assert.equal(agentRunActive("run"), false);
+});
+
+test("phase-state: agent-run end and read after clearSession do not resurrect the session", () => {
+	agentRunStarted("gone");
+	assert.equal(__sessionCount(), 1);
+	clearSession("gone");
+	assert.equal(__sessionCount(), 0);
+	agentRunEnded("gone");
+	assert.equal(agentRunActive("gone"), false);
+	// The observable property: no record was re-created by the end or the
+	// read (a creating lookup would put the count back to 1).
+	assert.equal(__sessionCount(), 0);
+	assert.equal(consumeSelfCompact("gone"), false);
 });

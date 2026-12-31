@@ -5,11 +5,20 @@
 #
 # Reads the append-only JSONL the compaction-optimizer extension writes to
 # ~/.pi/agent/extensions/compaction-optimizer/events.jsonl (one record per
-# COMMITTED compaction) and renders a per-compaction table plus a per-path
-# rollup. Rollups partition reported spend from derived upper bounds; they
-# never combine unlike cost bases into one spend total. Reports; it does NOT
-# gate — so it ends with a `TOTAL —` line rather than the PASS/FAIL summary
+# COMMITTED compaction, plus — since ADR-0163 — one `kind: "compaction_failed"`
+# record per failed or aborted attempt) and renders a per-event table plus a
+# per-path rollup. Rollups partition reported spend from derived upper bounds;
+# they never combine unlike cost bases into one spend total. Reports; it does
+# NOT gate — so it ends with a `TOTAL —` line rather than the PASS/FAIL summary
 # block (script-output-conventions § scope note).
+#
+# Failed attempts (ADR-0163): a record without `kind` is a committed
+# compaction; `kind: "compaction_failed"` rows print as `INFO … failed …` table
+# lines (error text rendered through tojson and capped at 200 chars in this
+# reader, whatever the writer wrote), are excluded from every count, average,
+# and money figure, and appear as `failed=N` on the TOTAL line plus one
+# `failed-attempts: <policy>=N …` line. Any other `kind` value is an
+# invalid record.
 #
 # Cost-basis semantics (ADR-0151; supersedes ADR-0117):
 #   zero     — deterministic builder, no model call; counterfactual column
@@ -26,7 +35,7 @@
 # Usage:
 #   compaction-metrics.sh                 # table + basis-separated path rollup
 #   compaction-metrics.sh --session <id>  # one session only
-#   compaction-metrics.sh --tail <n>      # limit the table to the last n rows
+#   compaction-metrics.sh --tail <n>      # limit the table to the last n rows (committed and failed, ledger order)
 #   compaction-metrics.sh --by-policy     # policy x path, costs basis-separated
 #   compaction-metrics.sh --rollup-only   # skip the per-compaction table
 #   compaction-metrics.sh --self-test     # fixture self-test (no ~/.pi needed)
@@ -94,20 +103,34 @@ render_table() { # render_table <file>
     def validmoney: validnumber;
     def optionalstring(v): v == null or (v | type) == "string";
     def optionalcount(v): v == null or (v | validcount);
+    def optionalboolean(v): v == null or (v | type) == "boolean";
     def validmode: . == "deterministic" or . == "hybrid" or . == "llm-only-with-dump";
     def validpath: . == "deterministic" or . == "fallthrough" or . == "llm-only" or . == "ladder-exhausted";
     def money(v):
       if (v | validmoney) then "$" + (v*1000000|round/1000000|tostring) else "n/a" end;
     def visible(v): (v | tostring | gsub("[[:cntrl:]]"; "?"));
+    # Quoted untrusted text: tojson escapes the quote and backslash a scrubbed
+    # value could otherwise use to forge look-alike fields on the line.
+    def errtext(v; n):
+      ((v | tostring | gsub("[[:cntrl:]]"; "?")) as $s
+       | (if ($s | length) > n then ($s[0:n] + "...") else $s end)
+       | tojson);
     def basisof:
       (.costBasis // null) as $basis
       | if ($basis == "zero" or $basis == "reported" or $basis == "derived")
         then $basis else "unknown" end;
-    def validrecord:
-      if type != "object" then false
-      else ((.ts | type) == "string" and .ts != ""
-        and (.sessionId | type) == "string" and .sessionId != ""
-        and (.policy | type) == "string" and .policy != ""
+    # Explicit three-arm kind: `.kind // "compaction"` would fold a false
+    # value into a valid commit (ADR-0163).
+    def kindof:
+      if .kind == null then "compaction"
+      elif .kind == "compaction_failed" then .kind
+      else "invalid" end;
+    def validcommon:
+      (.ts | type) == "string" and .ts != ""
+      and (.sessionId | type) == "string" and .sessionId != ""
+      and (.policy | type) == "string" and .policy != "";
+    def validcommitted:
+      (validcommon
         and (.mode | validmode) and (.path | validpath)
         and ((.mode == "deterministic" and (.path == "deterministic" or .path == "fallthrough"))
           or (.mode == "hybrid" and (.path == "deterministic" or .path == "fallthrough" or .path == "ladder-exhausted"))
@@ -115,8 +138,31 @@ render_table() { # render_table <file>
         and (.tokensBefore | validcount) and (.latencyMs | validcount)
         and optionalstring(.reason) and optionalstring(.rung)
         and optionalstring(.model) and optionalstring(.provider)
-        and optionalcount(.summaryTokens))
-      end;
+        and optionalcount(.summaryTokens)
+        and optionalstring(.trigger)
+        and optionalboolean(.inRun) and optionalboolean(.isSplitTurn)
+        and optionalcount(.deferrals));
+    # Failed rows: type-only beyond the required boolean, enum-checked
+    # stage/mode/path when present (stage is interpolated bare, so it must not
+    # be free text), no mode x path coherence (a slot can be half-populated).
+    def validfailed:
+      (validcommon
+        and (.aborted | type) == "boolean"
+        and optionalboolean(.willRetry) and optionalboolean(.fromExtension)
+        and optionalboolean(.inRun) and optionalboolean(.isSplitTurn)
+        and (.stage == null or .stage == "pre-dispatch" or .stage == "post-dispatch")
+        and (.mode == null or (.mode | validmode))
+        and (.path == null or (.path | validpath))
+        and optionalstring(.errorMessage) and optionalstring(.trigger)
+        and optionalstring(.reason) and optionalstring(.rung)
+        and optionalstring(.model) and optionalstring(.provider)
+        and optionalcount(.tokensBefore) and optionalcount(.latencyMs)
+        and optionalcount(.deferrals));
+    def validrecord:
+      if type != "object" then false
+      elif kindof == "compaction" then validcommitted
+      elif kindof == "compaction_failed" then validfailed
+      else false end;
     [inputs | . as $raw | try {ok: true, value: ($raw | fromjson)} catch {ok: false}] as $parsed
     | ($parsed | length) as $lineCount
     | ([$parsed | to_entries[] | select(.value.ok | not)
@@ -125,16 +171,32 @@ render_table() { # render_table <file>
         | select(.key != ($lineCount - 1) or $endsNewline)] | length) as $parseErrors
     | ([$parsed[] | select(.ok) | .value | select(validrecord | not)] | length) as $invalidRecords
     | [$parsed[] | select(.ok) | .value | select(validrecord)
-        | select($session == "" or .sessionId == $session)] as $rows
-    | ($rows | if $tail > 0 then .[-$tail:] else . end | .[]
-       | "INFO  \(visible(.ts)) \(visible(.sessionId)) path=\(visible(.path)) basis=\(basisof)"
+        | select($session == "" or .sessionId == $session)] as $events
+    | ($events | if $tail > 0 then .[-$tail:] else . end | .[]
+       | if kindof == "compaction_failed" then
+           "INFO  \(visible(.ts)) \(visible(.sessionId)) failed"
+           + (if .stage != null then " stage=\(visible(.stage))" else "" end)
+           + (if .trigger != null then " trigger=\(visible(.trigger))" else "" end)
+           + (if .inRun == true then " in-run" else "" end)
+           + (if .path != null then " path=\(visible(.path))" else "" end)
+           + (if .aborted == true then " aborted" else "" end)
+           + (if .willRetry == true then " will-retry" else "" end)
+           + (if .fromExtension == true then " from-extension" else "" end)
+           + (if .errorMessage != null then " error=\(errtext(.errorMessage; 200))" else "" end)
+           + (if .tokensBefore != null then " tokensBefore=\(visible(.tokensBefore))" else "" end)
+           + (if .latencyMs != null then " latencyMs=\(visible(.latencyMs))" else "" end)
+         else
+         "INFO  \(visible(.ts)) \(visible(.sessionId)) path=\(visible(.path)) basis=\(basisof)"
          + (if .rung != null then " rung=\(visible(.rung))" else "" end)
          + (if .reason != null then " reason=\(visible(.reason))" else "" end)
+         + (if .trigger != null then " trigger=\(visible(.trigger))" else "" end)
+         + (if .inRun == true then " in-run" else "" end)
          + " tokensBefore=\(visible(.tokensBefore))"
          + (if .summaryTokens != null then " summaryTokens=\(visible(.summaryTokens))" else "" end)
          + " cost=\(money(.costUSD))"
          + (if .counterfactualDefaultCostUSD != null then " default-would-cost=\(money(.counterfactualDefaultCostUSD))" else "" end)
-         + " latencyMs=\(visible(.latencyMs))"),
+         + " latencyMs=\(visible(.latencyMs))"
+         end),
       (if ($invalidRecords + $parseErrors + $trailingPartial) > 0
        then "WARN  omitted-records invalid-record=\($invalidRecords) parse-error=\($parseErrors) trailing-partial=\($trailingPartial)"
        else empty end)
@@ -156,6 +218,7 @@ render_rollup() { # render_rollup <header> <file>
     def validmoney: validnumber;
     def optionalstring(v): v == null or (v | type) == "string";
     def optionalcount(v): v == null or (v | validcount);
+    def optionalboolean(v): v == null or (v | type) == "boolean";
     def validmode: . == "deterministic" or . == "hybrid" or . == "llm-only-with-dump";
     def validpath: . == "deterministic" or . == "fallthrough" or . == "llm-only" or . == "ladder-exhausted";
     def money(v):
@@ -177,11 +240,18 @@ render_rollup() { # render_rollup <header> <file>
         and (.usage.input | validcount) and (.usage.output | validcount)
         and (.usage.cacheRead | validcount) and (.usage.cacheWrite | validcount)
         and (.usage.totalTokens | validcount));
-    def validrecord:
-      if type != "object" then false
-      else ((.ts | type) == "string" and .ts != ""
-        and (.sessionId | type) == "string" and .sessionId != ""
-        and (.policy | type) == "string" and .policy != ""
+    # Explicit three-arm kind: `.kind // "compaction"` would fold a false
+    # value into a valid commit (ADR-0163).
+    def kindof:
+      if .kind == null then "compaction"
+      elif .kind == "compaction_failed" then .kind
+      else "invalid" end;
+    def validcommon:
+      (.ts | type) == "string" and .ts != ""
+      and (.sessionId | type) == "string" and .sessionId != ""
+      and (.policy | type) == "string" and .policy != "";
+    def validcommitted:
+      (validcommon
         and (.mode | validmode) and (.path | validpath)
         and ((.mode == "deterministic" and (.path == "deterministic" or .path == "fallthrough"))
           or (.mode == "hybrid" and (.path == "deterministic" or .path == "fallthrough" or .path == "ladder-exhausted"))
@@ -189,8 +259,31 @@ render_rollup() { # render_rollup <header> <file>
         and (.tokensBefore | validcount) and (.latencyMs | validcount)
         and optionalstring(.reason) and optionalstring(.rung)
         and optionalstring(.model) and optionalstring(.provider)
-        and optionalcount(.summaryTokens))
-      end;
+        and optionalcount(.summaryTokens)
+        and optionalstring(.trigger)
+        and optionalboolean(.inRun) and optionalboolean(.isSplitTurn)
+        and optionalcount(.deferrals));
+    # Failed rows: type-only beyond the required boolean, enum-checked
+    # stage/mode/path when present (stage is interpolated bare, so it must not
+    # be free text), no mode x path coherence (a slot can be half-populated).
+    def validfailed:
+      (validcommon
+        and (.aborted | type) == "boolean"
+        and optionalboolean(.willRetry) and optionalboolean(.fromExtension)
+        and optionalboolean(.inRun) and optionalboolean(.isSplitTurn)
+        and (.stage == null or .stage == "pre-dispatch" or .stage == "post-dispatch")
+        and (.mode == null or (.mode | validmode))
+        and (.path == null or (.path | validpath))
+        and optionalstring(.errorMessage) and optionalstring(.trigger)
+        and optionalstring(.reason) and optionalstring(.rung)
+        and optionalstring(.model) and optionalstring(.provider)
+        and optionalcount(.tokensBefore) and optionalcount(.latencyMs)
+        and optionalcount(.deferrals));
+    def validrecord:
+      if type != "object" then false
+      elif kindof == "compaction" then validcommitted
+      elif kindof == "compaction_failed" then validfailed
+      else false end;
     [inputs | . as $raw | try {ok: true, value: ($raw | fromjson)} catch {ok: false}] as $parsed
     | ($parsed | length) as $lineCount
     | ([$parsed | to_entries[] | select(.value.ok | not)
@@ -199,7 +292,9 @@ render_rollup() { # render_rollup <header> <file>
         | select(.key != ($lineCount - 1) or $endsNewline)] | length) as $parseErrors
     | ([$parsed[] | select(.ok) | .value | select(validrecord | not)] | length) as $invalidRecords
     | [$parsed[] | select(.ok) | .value | select(validrecord)
-        | select($session == "" or .sessionId == $session)] as $rows
+        | select($session == "" or .sessionId == $session)] as $events
+    | [$events[] | select(kindof == "compaction")] as $rows
+    | [$events[] | select(kindof == "compaction_failed")] as $failed
     | ($rows | group_by(keyof) | map({
         name: (.[0] | keyof),
         n: length,
@@ -227,6 +322,8 @@ render_rollup() { # render_rollup <header> <file>
     | (($m | map(.sumCounterfactual) | add) // 0) as $gcf
     | (($m | map(.unknownCounterfactual) | add) // 0) as $guc
     | (($m | map(.inconsistentCounterfactual) | add) // 0) as $gic
+    | ($failed | length) as $gf
+    | ($failed | group_by(policyof) | map("\(.[0] | visible(policyof))=\(length)") | join(" ")) as $gfp
     | ($invalidRecords + $parseErrors + $trailingPartial + $gu + $gub + $gbpm + $gir + $giz + $guc + $gic) as $incomplete
     | ($m[]
        | "INFO  \(.name): n=\(.n) avgTokensBefore=\(.avgTokensBefore) spent=\(money(.reportedCost)) derived-upper-bound=\(money(.derivedCost)) default-would-cost=\(money(.sumCounterfactual)) avgLatencyMs=\(.avgLatencyMs)"
@@ -237,8 +334,10 @@ render_rollup() { # render_rollup <header> <file>
          + (if .invalidZeroCost > 0 then " invalid-zero-cost=\(.invalidZeroCost)" else "" end)
          + (if .unknownCounterfactual > 0 then " unknown-counterfactual=\(.unknownCounterfactual)" else "" end)
          + (if .inconsistentCounterfactual > 0 then " basis-inconsistent-counterfactual=\(.inconsistentCounterfactual)" else "" end)),
+      (if $gf > 0 then "INFO  failed-attempts: \($gfp)" else empty end),
       "==================================",
       "TOTAL — \($gn) compaction(s), spent \(money($gr)) [reported basis only], derived-upper-bound \(money($gd)) [not counted as spent], default-path counterfactual \(money($gcf))"
+        + (if $gf > 0 then ", failed=\($gf)" else "" end)
         + (if $gu > 0 then ", unknown-cost=\($gu)" else "" end)
         + (if $gub > 0 then ", unknown-basis=\($gub)" else "" end)
         + (if $gbpm > 0 then ", basis-path-mismatch=\($gbpm)" else "" end)
@@ -254,17 +353,22 @@ render_rollup() { # render_rollup <header> <file>
 }
 
 self_test() {
-  local dir f complete fails=0 out rc
+  local dir f complete fails=0 out rc expected
   dir="$(mktemp -d "${TMPDIR:-/tmp}/compaction-metrics-st.XXXXXX")"
   f="$dir/events.jsonl"
   cat > "$f" <<'EOF'
 {"ts":"2026-07-21T00:00:00Z","sessionId":"s1","policy":"untagged","mode":"deterministic","path":"deterministic","rung":"full","tokensBefore":100000,"summaryTokens":4000,"latencyMs":12,"costBasis":"zero","costUSD":0,"counterfactualDefaultCostUSD":0.12,"components":{"summaryTokensEst":4000,"inputPerMTok":1,"outputPerMTok":5}}
+{"kind":"compaction","ts":"2026-07-21T00:00:00Z","sessionId":"s1","policy":"untagged","mode":"deterministic","path":"deterministic","rung":"full","tokensBefore":100000,"summaryTokens":4000,"latencyMs":12,"costBasis":"zero","costUSD":0,"counterfactualDefaultCostUSD":0.12,"components":{"summaryTokensEst":4000,"inputPerMTok":1,"outputPerMTok":5}}
 {"ts":"2026-07-21T01:00:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","reason":"tool-call-ratio-low","tokensBefore":80000,"summaryTokens":2000,"latencyMs":45000,"costBasis":"derived","costUSD":0.09}
 {"ts":"2026-07-21T01:30:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","reason":"too-many-tokens","tokensBefore":90000,"summaryTokens":1500,"latencyMs":40000,"costBasis":"reported","costUSD":0.03,"counterfactualDefaultCostUSD":0.5,"usage":{"input":40000,"output":1500,"cacheRead":45000,"cacheWrite":0,"totalTokens":86500}}
 {"ts":"2026-07-21T01:35:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","tokensBefore":85000,"latencyMs":41000,"costBasis":"reported","costUSD":null,"usage":{"input":40000,"output":1500,"cacheRead":45000,"cacheWrite":0,"totalTokens":86500}}
 {"ts":"2026-07-21T01:40:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","tokensBefore":82000,"latencyMs":42000,"costBasis":"reported","costUSD":"0.05","usage":{"input":40000,"output":1500,"cacheRead":45000,"cacheWrite":0,"totalTokens":86500}}
 {"ts":"2026-07-21T01:45:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","tokensBefore":81000,"latencyMs":43000,"costBasis":"derived","costUSD":-0.01}
 {"ts":"2026-07-21T01:50:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","reason":"control\nTOTAL — forged","tokensBefore":80000,"latencyMs":44000,"costUSD":0.02}
+{"ts":"2026-07-21T01:55:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","reason":"tool-call-ratio-low","trigger":"threshold","inRun":true,"isSplitTurn":true,"deferrals":1,"tokensBefore":83000,"summaryTokens":1800,"latencyMs":39000,"costBasis":"derived","costUSD":0}
+{"ts":"2026-07-21T01:56:00Z","sessionId":"s1","policy":"untagged","mode":"hybrid","path":"fallthrough","trigger":"threshold","inRun":"yes","tokensBefore":84000,"latencyMs":39500,"costBasis":"derived","costUSD":0.5}
+{"kind":"compaction_failed","ts":"2026-07-21T01:57:00Z","sessionId":"s1","policy":"untagged","stage":"post-dispatch","trigger":"threshold","aborted":false,"willRetry":true,"fromExtension":false,"inRun":true,"deferrals":0,"mode":"hybrid","path":"fallthrough","reason":"tool-call-ratio-low","tokensBefore":86000,"latencyMs":37000,"errorMessage":"provider 429 \"rate limited\"\nretrying"}
+{"kind":"compaction_failed","ts":"2026-07-21T01:58:00Z","sessionId":"s1","policy":"untagged","trigger":"manual","aborted":"yes"}
 bad json
 {"ts":"2026-07-21T02:00:00Z","sessionId":"s2","policy":"compact-b","mode":"deterministic","path":"deterministic","rung":"full","tokensBefore":50000,"summaryTokens":1000,"latencyMs":8,"costBasis":"zero","costUSD":0,"counterfactualDefaultCostUSD":0.055}
 {"ts":"2026-07-21T02:05:00Z","sessionId":"s2","policy":"compact-b","mode":"deterministic","path":"deterministic","tokensBefore":51000,"latencyMs":9,"costBasis":"zero","costUSD":0.01,"counterfactualDefaultCostUSD":0.06}
@@ -294,11 +398,23 @@ EOF
     else
       err self-test "invalid cost not rendered as n/a"; fails=1
     fi
-    if [ "$(printf '%s\n' "$out" | grep -c '^INFO')" = "10" ] &&
-       printf '%s\n' "$out" | grep -Fxq 'WARN  omitted-records invalid-record=2 parse-error=1 trailing-partial=1'; then
+    if [ "$(printf '%s\n' "$out" | grep -c '^INFO')" = "12" ] &&
+       printf '%s\n' "$out" | grep -Fxq 'WARN  omitted-records invalid-record=5 parse-error=1 trailing-partial=1'; then
       ok self-test "malformed records are counted without aborting"
     else
       err self-test "record anomaly counts wrong"; fails=1
+    fi
+    if printf '%s\n' "$out" | grep -Fq ' trigger=threshold in-run tokensBefore=83000' &&
+       [ "$(printf '%s\n' "$out" | grep -c ' in-run')" = "2" ]; then
+      ok self-test "in-run renders on the committed and the failed row; absent fields stay quiet"
+    else
+      err self-test "in-run trigger/in-run rendering wrong"; fails=1
+    fi
+    if printf '%s\n' "$out" | grep -Fxq 'INFO  2026-07-21T01:57:00Z s1 failed stage=post-dispatch trigger=threshold in-run path=fallthrough will-retry error="provider 429 \"rate limited\"?retrying" tokensBefore=86000 latencyMs=37000' &&
+       [ "$(printf '%s\n' "$out" | grep -c ' failed ')" = "1" ]; then
+      ok self-test "failed row renders with escaped, control-scrubbed error text; the malformed one is omitted"
+    else
+      err self-test "failed-row rendering wrong"; fails=1
     fi
     if ! printf '%s\n' "$out" | grep -q '^TOTAL — forged'; then
       ok self-test "ledger controls cannot forge report lines"
@@ -315,11 +431,17 @@ EOF
     else
       err self-test "rollup grouping wrong"; fails=1
     fi
-    expected="TOTAL — 10 compaction(s), spent \$0.03 [reported basis only], derived-upper-bound \$0.09 [not counted as spent], default-path counterfactual \$0.175, unknown-cost=3, unknown-basis=1, invalid-zero-cost=1, unknown-counterfactual=1, basis-inconsistent-counterfactual=1, invalid-record=2, parse-error=1, trailing-partial=1, totals-incomplete"
+    expected="TOTAL — 11 compaction(s), spent \$0.03 [reported basis only], derived-upper-bound \$0.09 [not counted as spent], default-path counterfactual \$0.175, failed=1, unknown-cost=3, unknown-basis=1, invalid-zero-cost=1, unknown-counterfactual=1, basis-inconsistent-counterfactual=1, invalid-record=5, parse-error=1, trailing-partial=1, totals-incomplete"
     if printf '%s\n' "$out" | grep -Fxq "$expected"; then
       ok self-test "rollup separates bases and reports exact aggregate anomalies"
     else
       err self-test "basis-separated totals wrong: $(printf '%s' "$out" | tail -1)"; fails=1
+    fi
+    if printf '%s\n' "$out" | grep -Fxq 'INFO  failed-attempts: untagged=1' &&
+       ! printf '%s\n' "$out" | grep -q 'null'; then
+      ok self-test "failed attempts are counted per policy and never join a path group"
+    else
+      err self-test "failed-attempts rollup wrong"; fails=1
     fi
   else
     err self-test "rollup rejects malformed fields"; fails=1

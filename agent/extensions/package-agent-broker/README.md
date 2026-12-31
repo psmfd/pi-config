@@ -232,7 +232,10 @@ lives behind exactly one module, `lib/dispatch-runner.ts` (the static scan
 pins that boundary). The dispatcher runs the canary plan through the
 identical wrapper before every dispatch: out-of-scope reads (every sensitive
 agent subpath and the masked package `.git`) must fail, the in-scope read
-must succeed, writes must land only in scratch. Any anomaly — mechanism
+must succeed, writes must land only in scratch. On Linux, the namespace
+root is remounted read-only after creating the separate scratch bind.
+The package must have a mount point for its Git mask on versions of
+bubblewrap that cannot create one inside a read-only bind. Any anomaly — mechanism
 missing, canary read succeeding — refuses dispatch of any grant holding a
 file built-in; unconfined file-tool dispatch is never a fallback. Paths in
 the spec must be canonical (realpath'd); a non-canonical package root fails

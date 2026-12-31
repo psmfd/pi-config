@@ -1,14 +1,18 @@
 ---
-status: Accepted
+status: Superseded
 date: 2026-09-04
 ---
 
 # ADR-0158: vendor the expertise native runtime as a manifest-carried generation with a committed release archive
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0160](0160-full-manifest-final-mutation-generation.md)
 - **Date:** 2026-09-04
 - **Related:** [#4](https://github.com/psmfd/pi-config/issues/4), #1102, [ADR-0009](0009-pi-runtime-acquisition-strategy.md), [ADR-0119](0119-pi-bump-full-component-scope.md), [ADR-0132](0132-guard-mutation-verification.md), [ADR-0156](0156-capability-confined-native-expertise-loading.md), [ADR-0157](0157-provenance-checked-final-expertise-mutation-executors.md), [`agent/vendor/expertise-runtime/README.md`](../agent/vendor/expertise-runtime/README.md)
 
+> **Superseded by [ADR-0160](0160-full-manifest-final-mutation-generation.md)**
+> (2026-09-08): P5 replaces the single-file schema-v1 source and identity rule
+> with a full-manifest schema-v2 final-mutation generation and selector migration.
+>
 > **Amended by [ADR-0159](0159-code-owned-native-policy-pins-pi-executable-digest.md)**
 > (2026-09-04): the compatibility tuple this ADR records as provenance is
 > enforced by A2/P4 against a single code-owned policy constant; the Deferred

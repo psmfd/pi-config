@@ -9,6 +9,15 @@ date: 2026-09-02
 - **Date:** 2026-09-02
 - **Related:** #838, #839, #840, #844, [ADR-0019](0019-compaction-optimizer-extension.md), [ADR-0117](0117-compaction-metrics-ledger.md) (superseded)
 
+> **Amended by [ADR-0163](0163-failed-compaction-ledger-rows.md)**
+> (2026-09-09): `events.jsonl` gains a second record kind — failed and
+> aborted compaction attempts, written from the `session_compact_failed`
+> handler and discriminated by `kind: "compaction_failed"`. The
+> carried-forward committed-row decisions are unchanged: a row without
+> `kind` is a committed compaction, one per commit, from the single
+> `session_compact` emit site, under the cost-basis precedence decided
+> here. Failed rows carry no cost basis and enter no rollup total.
+
 ## Context and problem statement
 
 ADR-0117 was correct for pinned pi v0.80.10: pi discarded compaction

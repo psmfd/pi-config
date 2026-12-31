@@ -90,6 +90,7 @@ Subscribe via `pi.on(eventName, async (event, ctx) => { ... })`. Most events are
 | `session_before_fork` | Before `/fork`/`/clone` | **Cancellable** |
 | `session_before_compact` | Before `/compact` or auto-compaction | **Cancellable / customizable** |
 | `session_compact` | After compaction completes | No |
+| `session_compact_failed` | After a compaction is aborted or fails (`reason`, `aborted`, `willRetry`, `fromExtension`, `errorMessage?`); also fired for a `session_before_compact` cancel, and for overflow-recovery exhaustion with no preceding `session_before_compact` | No |
 | `session_before_tree` / `session_tree` | `/tree` navigation | First is cancellable |
 | `resources_discover` | After `session_start` — extensions can contribute extra skill/prompt/theme paths | Returns paths |
 
@@ -144,8 +145,18 @@ user input
     → repeat: turn_start → context → before_provider_request
               → message_* → tool_execution_start → tool_call → tool_result
               → tool_execution_end → turn_end
+              → [threshold check: session_before_compact → session_compact
+                 or session_compact_failed, inside the run, only when the
+                 run continues — pi ≥0.84.4]
   → agent_end
+  → [post-run threshold check, same events]
+  → agent_settled (after any retry, compaction, or queued continuation)
 ```
+
+The in-run check sits between `turn_end` and the next `turn_start`, so an
+extension that brackets `agent_start`/`agent_end` sees an in-run
+`session_before_compact` with the bracket open and a post-run one with it
+closed; `agent_settled` follows the post-run check (pi_config ADR-0161).
 
 ## `ExtensionContext` (`ctx`)
 

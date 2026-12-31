@@ -1,0 +1,434 @@
+{
+  "schemaVersion": 2,
+  "generation": "v2-linux-arm64-expertise-runtime-057e9e136ee6",
+  "platform": {
+    "os": "linux",
+    "arch": "arm64"
+  },
+  "compatibility": {
+    "pi": "v0.85.1-psmfd.1",
+    "bun": "1.3.10",
+    "sqlite": "3.51.2"
+  },
+  "source": {
+    "kind": "repository",
+    "path": "scripts/fixtures/p5-final-mutation-boundary/expertise-runtime-linux-arm64-v3.tar.gz",
+    "sha256": "75ceac42fa565b0c12f2633a4323e769f5ff9a598f165b1dfca883aa31207b34"
+  },
+  "files": [
+    {
+      "path": "bin/landlock-run",
+      "archivePath": "bin/landlock-run",
+      "sha256": "f6ae2ad5893e3123f45329ade5518b33c3ac3b102978001ff1c6a6a8ebe2ad9b",
+      "size": 67200,
+      "mode": "0700",
+      "role": "launcher",
+      "version": "0.1.1"
+    },
+    {
+      "path": "bin/mutation-worker",
+      "archivePath": "bin/mutation-worker",
+      "sha256": "6594fd05c951878c5d19622af779eb8abfedd0b085e03907b7b2c2277b95d9cc",
+      "size": 597928,
+      "mode": "0700",
+      "role": "worker",
+      "version": "1"
+    },
+    {
+      "path": "bin/pidfd-signal",
+      "archivePath": "bin/pidfd-signal",
+      "sha256": "10eb60001b73e5c9ebd1f96972c6e91c6c72bf32d2841d540b0494e88b347929",
+      "size": 597928,
+      "mode": "0700",
+      "role": "signal-helper",
+      "version": "1"
+    },
+    {
+      "path": "bin/strict-bash",
+      "archivePath": "bin/strict-bash",
+      "sha256": "ae9179ae38687055d810d3ca5bf9a670c69148111d1e1c6958e4b5e885176711",
+      "size": 1322,
+      "mode": "0700",
+      "role": "wrapper",
+      "version": "1"
+    },
+    {
+      "path": "extensions/expertise-mutation-boundary/index.ts",
+      "archivePath": "extensions/expertise-mutation-boundary/index.ts",
+      "sha256": "390f7ead8eb3cca8e4a8f03d057ce5b2de8c5b4027c21fcf462bf8869d72af23",
+      "size": 2881,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/index.ts",
+      "archivePath": "extensions/hashline-edit/index.ts",
+      "sha256": "eaa1b3ffdf2da9bc117d6acf8455d362be4fb8673b66bb3fece45a29692d9ace",
+      "size": 1259,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/edit-guidelines.md",
+      "archivePath": "extensions/hashline-edit/prompts/edit-guidelines.md",
+      "sha256": "2d59df059a174fee02eb644e7660d7d9506f61dcf87a148ea86ce3943498145d",
+      "size": 584,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/edit-snippet.md",
+      "archivePath": "extensions/hashline-edit/prompts/edit-snippet.md",
+      "sha256": "5f302c00a092ad91aa97634b307d30113c102a29c48b059eed3c1a759743058d",
+      "size": 116,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/edit.md",
+      "archivePath": "extensions/hashline-edit/prompts/edit.md",
+      "sha256": "c750c8ed12049d06f9678636abbb8c8f228f43541b3403b093c39881606d68fe",
+      "size": 2251,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/grep-snippet.md",
+      "archivePath": "extensions/hashline-edit/prompts/grep-snippet.md",
+      "sha256": "748c4f2271dacd65fb840b8391df6000ae88157db37a86d7ae2bad094d60551e",
+      "size": 83,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/grep.md",
+      "archivePath": "extensions/hashline-edit/prompts/grep.md",
+      "sha256": "3360a479f777eaad273523ff1ce5da1c447e337e64db13d4863b57394fe9eb4d",
+      "size": 682,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/read-guidelines.md",
+      "archivePath": "extensions/hashline-edit/prompts/read-guidelines.md",
+      "sha256": "baf6270dce4d7e2e6e1ee04f7b454137dec5b2518bec84e7abd6a19c51f0d71a",
+      "size": 261,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/read-snippet.md",
+      "archivePath": "extensions/hashline-edit/prompts/read-snippet.md",
+      "sha256": "897e1602d7403b78f673f0de1e8b503f7af38b508649bb1f67ee21d7d606c064",
+      "size": 76,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/prompts/read.md",
+      "archivePath": "extensions/hashline-edit/prompts/read.md",
+      "sha256": "811ab4064317e67d25c5be83d173a97bd897679887e0c77385862dda983bb1cc",
+      "size": 845,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/config.ts",
+      "archivePath": "extensions/hashline-edit/src/config.ts",
+      "sha256": "63b854aef3735bfbd52765fb8195b1f6107277335954fa8bdaa95df29daf6268",
+      "size": 5328,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/containment.ts",
+      "archivePath": "extensions/hashline-edit/src/containment.ts",
+      "sha256": "9139ee66c946132428c9d6b8766e4e4d1daf07251b7c57ecf6ba475fac3bf029",
+      "size": 3004,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/edit-diff.ts",
+      "archivePath": "extensions/hashline-edit/src/edit-diff.ts",
+      "sha256": "45d528f4c76c7c9f7f6b2beff94c05d04317ddddf1b01901ca07f97266a2acd8",
+      "size": 4681,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/edit-normalize.ts",
+      "archivePath": "extensions/hashline-edit/src/edit-normalize.ts",
+      "sha256": "ac45280a533c1b53ef3a603850e2323dc668097c8656ba2a99bed79335f17b2f",
+      "size": 6610,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/edit-render.ts",
+      "archivePath": "extensions/hashline-edit/src/edit-render.ts",
+      "sha256": "d08f4a70fbe24045be2e7c6dc66e337301abc09608056a41f6d6c21c151f882a",
+      "size": 8427,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/edit-response.ts",
+      "archivePath": "extensions/hashline-edit/src/edit-response.ts",
+      "sha256": "52d1fc0e457230e8551a9464a9cf888140b060e31373d42b400b8130b17efa1a",
+      "size": 3829,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/edit.ts",
+      "archivePath": "extensions/hashline-edit/src/edit.ts",
+      "sha256": "f9ad396b1d761ca99f20c8afeb407f04783fa63a3f201cb8e22845ce9e7a29a2",
+      "size": 25059,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/file-kind.ts",
+      "archivePath": "extensions/hashline-edit/src/file-kind.ts",
+      "sha256": "8f45f40e6311872ebd95a465ae9be9dbaa06a8318df6297faa27bc8bc01f61a7",
+      "size": 3638,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/fs-write.ts",
+      "archivePath": "extensions/hashline-edit/src/fs-write.ts",
+      "sha256": "82c7f23f59576996f5c77baddcae5be0b110b7bcba0d650363aa7ec3174ca76d",
+      "size": 3096,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/grep.ts",
+      "archivePath": "extensions/hashline-edit/src/grep.ts",
+      "sha256": "f1d89edb1590ded1f7c8c5214df8ba88924ac03c8eaa4b2523d2c8cc76031bf3",
+      "size": 11590,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/hashline/apply.ts",
+      "archivePath": "extensions/hashline-edit/src/hashline/apply.ts",
+      "sha256": "c20d0fb1853776abc6e3bb73264515f51037f3294ae0a6099e7867f0fbdfea30",
+      "size": 28040,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/hashline/format.ts",
+      "archivePath": "extensions/hashline-edit/src/hashline/format.ts",
+      "sha256": "b951aa20c8cf1de4440cc57e139351369218ab7294d11b1db067ee13874ff678",
+      "size": 4476,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/hashline/hash.ts",
+      "archivePath": "extensions/hashline-edit/src/hashline/hash.ts",
+      "sha256": "c84d49743aff073c19ffc25775a954bc26be05af6e0692475386352c1df211d3",
+      "size": 5687,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/hashline/parse.ts",
+      "archivePath": "extensions/hashline-edit/src/hashline/parse.ts",
+      "sha256": "4335e4c51c0b8a64258bd1ed29b1ba5801a280bfabf3c1f99a4eed2a99f7c179",
+      "size": 13336,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/hashline.ts",
+      "archivePath": "extensions/hashline-edit/src/hashline.ts",
+      "sha256": "315e6612457d000ea32123971637ef939d9a364d8dec2e95872244f8419710f6",
+      "size": 891,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/merge.ts",
+      "archivePath": "extensions/hashline-edit/src/merge.ts",
+      "sha256": "510d6db5b6b7a11812da42420a5a66c454ed543bac62df480b33fa37e577af1a",
+      "size": 1128,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/noop-loop-guard.ts",
+      "archivePath": "extensions/hashline-edit/src/noop-loop-guard.ts",
+      "sha256": "280ed857081ac6e686e5e91bc1797467ca54acfa1bf47469cf11362e3e7de08c",
+      "size": 2485,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/path-utils.ts",
+      "archivePath": "extensions/hashline-edit/src/path-utils.ts",
+      "sha256": "03d431c6b486ccfe10289e03466172bcc6cf703fcd60e809ac65079c25119428",
+      "size": 454,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/prompt-loader.ts",
+      "archivePath": "extensions/hashline-edit/src/prompt-loader.ts",
+      "sha256": "73c4dfd8b414f14ea953cb29ca171f1a38f064a4da9e2aa314d290933aa869d5",
+      "size": 2916,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/read-snapshot.ts",
+      "archivePath": "extensions/hashline-edit/src/read-snapshot.ts",
+      "sha256": "8a71b559c83a5f174f64041aaee4a5bfcdd32adb84cfae500501848bed648053",
+      "size": 4492,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/read.ts",
+      "archivePath": "extensions/hashline-edit/src/read.ts",
+      "sha256": "6202978b565580d0305dfbfdfed51d4a750b1eb50d8c04245f484c3155bbe264",
+      "size": 8533,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/runtime.ts",
+      "archivePath": "extensions/hashline-edit/src/runtime.ts",
+      "sha256": "52e2f04736bb63bf9ce88a3144f9e472f17f2b99ab5d2246cfe673df54d6c6c2",
+      "size": 123,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/src/snapshot.ts",
+      "archivePath": "extensions/hashline-edit/src/snapshot.ts",
+      "sha256": "134c01556618e3e01b4449ac6924dae01e6560d06378037b55007048c34682bb",
+      "size": 1034,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/file-sniff.ts",
+      "archivePath": "extensions/hashline-edit/vendor/file-sniff.ts",
+      "sha256": "0112ea525c20627f331875d2daf3f80d9ee5faa787842c48ccd4e4d6e3af808c",
+      "size": 2012,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/jsdiff/CHECKSUMS",
+      "archivePath": "extensions/hashline-edit/vendor/jsdiff/CHECKSUMS",
+      "sha256": "14d1e15b573a77453a61cdabd83a618870b216e9d26517c838dc8dbc2e7b3e4d",
+      "size": 213,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/jsdiff/LICENSE",
+      "archivePath": "extensions/hashline-edit/vendor/jsdiff/LICENSE",
+      "sha256": "eda81a415869e67809f6a9f3fd6056062cb83a462118e07eec5e92b2e0c40ce9",
+      "size": 1546,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/jsdiff/diff.cjs",
+      "archivePath": "extensions/hashline-edit/vendor/jsdiff/diff.cjs",
+      "sha256": "6290e2290dac851c52b743077a0b8e09f48539e5eaeb4dde4e4152896be49382",
+      "size": 78306,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/jsdiff/diff.d.cts",
+      "archivePath": "extensions/hashline-edit/vendor/jsdiff/diff.d.cts",
+      "sha256": "b2b2dded2acd0af79634bbe39103b2c5bb078119f01347a8847d1ab5d5d6caed",
+      "size": 1297,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/jsdiff/index.ts",
+      "archivePath": "extensions/hashline-edit/vendor/jsdiff/index.ts",
+      "sha256": "fe7009e4a5a37de04400665a9808677fc641ae04c6b9501c57a21f0acb5e22c3",
+      "size": 772,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/hashline-edit/vendor/xxh32.ts",
+      "archivePath": "extensions/hashline-edit/vendor/xxh32.ts",
+      "sha256": "bfc467a4a1ce4b5ca7425839d00ecd73ecb2804eea7b5fa198675d32c964b821",
+      "size": 2687,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "extensions/shared/expertise-mutation-boundary.ts",
+      "archivePath": "extensions/shared/expertise-mutation-boundary.ts",
+      "sha256": "05584987fb8b0d855609287be128631d107c8f2da154fa56dca6cb4cf398aa91",
+      "size": 27132,
+      "mode": "0600",
+      "role": "extension",
+      "version": "1"
+    },
+    {
+      "path": "native/sqlite-vec/vec0.so",
+      "archivePath": "native/sqlite-vec/vec0.so",
+      "sha256": "0b84cbd06418ca3040827deddd650539be05be0f657952426b926c8606217437",
+      "size": 156520,
+      "mode": "0600",
+      "role": "native-library",
+      "version": "v0.1.9"
+    }
+  ]
+}

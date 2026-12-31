@@ -335,13 +335,16 @@ function buildBwrapArgs(spec: SandboxSpec, env: Record<string, string>): string[
     "--ro-bind", spec.packageRoot, spec.packageRoot,
     // Mask the package's top-level .git (#930, ADR-0131 Decision 2): an empty
     // tmpfs over the subpath hides the object store from the child. Mounted
-    // unconditionally — if the package has no .git, the child merely sees an
-    // empty dir. The digest walk in reconstruct.ts excludes exactly this
+    // unconditionally. Missing mount points on read-only packages can
+    // prevent startup. The digest walk in reconstruct.ts excludes this
     // path — keep the two aligned.
     "--tmpfs", spec.packageRoot + "/.git",
     "--bind", spec.scratchDir, spec.scratchDir,
     "--proc", "/proc",
     "--dev", "/dev",
+    // Synthetic parent directories belong to the namespace root. Only
+    // remount that filesystem, leaving the separate scratch bind writable.
+    "--remount-ro", "/",
     "--unshare-all",
     "--share-net",
     "--die-with-parent",

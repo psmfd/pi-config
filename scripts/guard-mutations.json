@@ -525,6 +525,142 @@
         "find": "export const testExpertiseNativePreflight = (options: PreflightTestOptions): { generation: string; version: string } => {\n  const verified = preflightInstalledRuntime(options);\n  return { generation: verified.generation, version: verified.version };\n};",
         "replace": "export const testExpertiseNativePreflight = (options: PreflightTestOptions): { generation: string; version: string } => {\n  const verified = preflightInstalledRuntime(options);\n  return { artifactPath: verified.artifactPath, generation: verified.generation, version: verified.version } as unknown as { generation: string; version: string };\n};"
       }]
+    },
+    {
+      "id": "p4-policy-generation-drift",
+      "guard": "the P4 policy, the P5 policy, the highest shipped manifest, and agent/vendor/pi/VERSION describe one generation and one pi executable",
+      "reference": "ADR-0159 code-owned policy; ADR-0160 full-manifest generation identity",
+      "file": "agent/extensions/shared/expertise-native-runtime.ts",
+      "suite": "scripts/test-p4-native-preflight.sh",
+      "expectFailing": ["policy_generation_structure"],
+      "_note": "Structural by design: a drifted constant is a source fact, and the portable leg is what makes a bump that moves one pin alone fail on every host. On Linux ARM64 the production legs also go red (P4_SELECTOR_POLICY) but are not named because they are host-gated (#1134).",
+      "edits": [{
+        "find": "  generation: \"v2-linux-arm64-expertise-runtime-dbf79ed36c67\",",
+        "replace": "  generation: \"v2-linux-arm64-expertise-runtime-dbf79ed36c60\","
+      }]
+    },
+    {
+      "id": "p5-full-manifest-identity",
+      "guard": "schema-v2 generation names bind the canonical full manifest rather than one payload",
+      "reference": "ADR-0160 full-manifest identity; #1102",
+      "file": "scripts/install-expertise-runtime.py",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["manifest_identity_refusal"],
+      "edits": [{
+        "find": "        if not generation.endswith(f\"-{expected_suffix}\"):\n            fail(\"manifest generation does not bind the full manifest\", 2)",
+        "replace": "        if False and not generation.endswith(f\"-{expected_suffix}\"):\n            fail(\"manifest generation does not bind the full manifest\", 2)"
+      }]
+    },
+    {
+      "id": "p5-prune-superseded-generation",
+      "guard": "a successful schema-v2 selection prunes every superseded trusted generation",
+      "reference": "ADR-0160 selector migration and closed inventory; #1105",
+      "file": "scripts/install-expertise-runtime.py",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["selector_migration"],
+      "edits": [{
+        "find": "        if manifest[\"schemaVersion\"] == 2:\n            activate_mutation_boundary(root, manifest[\"generation\"], uid)",
+        "replace": "        if False and manifest[\"schemaVersion\"] == 2:\n            activate_mutation_boundary(root, manifest[\"generation\"], uid)"
+      }]
+    },
+    {
+      "id": "p5-worker-hard-link",
+      "guard": "the bounded worker rejects an existing multiply linked mutation target",
+      "reference": "ADR-0157 protected roots and grant safety; ADR-0160",
+      "file": "scripts/fixtures/p5-final-mutation-boundary/mutation-worker.c",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["worker_hardlink_structure"],
+      "_note": "Named leg is structural because the behavioural leg (worker_hardlink_refusal) runs only on Linux ARM64 and a skipped leg can never satisfy expectFailing. The behavioural leg still runs and goes red under this mutation on ARM64 but is not harness-asserted anywhere; host-conditional expectFailing is tracked in #1134.",
+      "edits": [{
+        "find": "    if (target_metadata.st_nlink != 1) die(\"LINKS\", \"target must have exactly one hard link\");",
+        "replace": "    if (false && target_metadata.st_nlink != 1) die(\"LINKS\", \"target must have exactly one hard link\");"
+      }]
+    },
+    {
+      "id": "p5-strict-bash-landlock",
+      "guard": "the strict wrapper executes bash only as a child of its generation-local Landlock launcher",
+      "reference": "ADR-0157 strict bash executor; ADR-0160",
+      "file": "scripts/fixtures/p5-final-mutation-boundary/strict-bash.sh",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["strict_bash_landlock_structure"],
+      "_note": "Named leg is structural (attested-digest pin plus single launcher exec line) because the behavioural leg (strict_bash_protected_root) runs only on Linux ARM64. The behavioural leg still goes red under this mutation on ARM64 but is not harness-asserted anywhere; host-conditional expectFailing is tracked in #1134.",
+      "edits": [{
+        "find": "exec \"$launcher\" --ro / --rw \"$workspace\" --rw \"$scratch\" -- /bin/bash -c \"$command\"",
+        "replace": "exec /bin/bash -c \"$command\""
+      }]
+    },
+    {
+      "id": "p5-write-worker-landlock",
+      "guard": "the write/edit backend launches the bounded worker only through the attested generation-local launcher",
+      "reference": "ADR-0157 final mutation executors; ADR-0160",
+      "file": "agent/extensions/shared/expertise-mutation-boundary.ts",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["write_worker_landlock_structure"],
+      "edits": [{
+        "find": "  const result = await runProcess(runtime.launcherPath, [\"--ro\", \"/\", \"--rw\", workspace, \"--\", runtime.workerPath, \"atomic-write\", targetRelative.split(sep).join(\"/\")], workspace, content, { signal, collect: true, commitWinsCancellation: true, forceKill: false });",
+        "replace": "  const result = await runProcess(runtime.workerPath, [\"atomic-write\", targetRelative.split(sep).join(\"/\")], workspace, content, { signal, collect: true, commitWinsCancellation: true, forceKill: false });"
+      }]
+    },
+    {
+      "id": "p5-worker-commit-signal",
+      "guard": "termination signals are blocked across target publication and commit-state transition",
+      "reference": "ADR-0160 bounded final executors",
+      "file": "scripts/fixtures/p5-final-mutation-boundary/mutation-worker.c",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["worker_commit_signal_structure"],
+      "_note": "Named leg is structural (blocked-set, rename, SIG_IGN re-arm, mask-restore ordering) because the behavioural leg (worker_commit_window) runs only on Linux ARM64. The behavioural leg still goes red under this mutation on ARM64 but is not harness-asserted anywhere; host-conditional expectFailing is tracked in #1134.",
+      "edits": [{
+        "find": "    if (sigprocmask(SIG_BLOCK, &blocked, &previous) < 0)\n      die(\"SIGNAL\", \"cannot block commit signals: %s\", strerror(errno));",
+        "replace": "    if (false && sigprocmask(SIG_BLOCK, &blocked, &previous) < 0)\n      die(\"SIGNAL\", \"cannot block commit signals: %s\", strerror(errno));"
+      }]
+    },
+    {
+      "id": "p5-pidfd-open-before-identity",
+      "guard": "the signal helper opens a stable pidfd before comparing process start-time identity",
+      "reference": "ADR-0160 strict bash cancellation",
+      "file": "scripts/fixtures/p5-final-mutation-boundary/pidfd-signal.c",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["signal_helper_structure"],
+      "edits": [{
+        "find": "  pidfd = (int)syscall(SYS_pidfd_open, (pid_t)raw_pid, 0U);\n  if (pidfd < 0) return errno == ESRCH ? 0 : 1;\n  if (read_start_time((pid_t)raw_pid, actual, sizeof(actual)) < 0 || strcmp(actual, argv[2]) != 0) {\n    close(pidfd);\n    return 3;\n  }",
+        "replace": "  if (read_start_time((pid_t)raw_pid, actual, sizeof(actual)) < 0 || strcmp(actual, argv[2]) != 0) return 3;\n  pidfd = (int)syscall(SYS_pidfd_open, (pid_t)raw_pid, 0U);\n  if (pidfd < 0) return errno == ESRCH ? 0 : 1;"
+      }]
+    },
+    {
+      "id": "p5-helper-only-sigkill",
+      "guard": "shell SIGKILL escalation uses the stable pidfd helper rather than a raw numeric PID or process group",
+      "reference": "ADR-0160 strict bash cancellation",
+      "file": "agent/extensions/shared/expertise-mutation-boundary.ts",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["signal_helper_structure"],
+      "edits": [{
+        "find": "            spawnSync(helper, [String(pid), startTime, String(9)], { env: {}, stdio: \"ignore\", timeout: 1000 });",
+        "replace": "            signalProcesses([pid], \"SIGKILL\");"
+      }]
+    },
+    {
+      "id": "p5-pidfd-send-signal",
+      "guard": "the helper sends through the opened pidfd rather than the reusable numeric PID",
+      "reference": "ADR-0160 strict bash cancellation",
+      "file": "scripts/fixtures/p5-final-mutation-boundary/pidfd-signal.c",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["signal_helper_structure"],
+      "edits": [{
+        "find": "  if (syscall(SYS_pidfd_send_signal, pidfd, (int)raw_signal, NULL, 0U) < 0 && errno != ESRCH) {",
+        "replace": "  if (kill((pid_t)raw_pid, (int)raw_signal) < 0 && errno != ESRCH) {"
+      }]
+    },
+    {
+      "id": "p5-no-raw-group-sigkill",
+      "guard": "the adapter contains no raw process-group SIGKILL escalation",
+      "reference": "ADR-0160 strict bash cancellation",
+      "file": "agent/extensions/shared/expertise-mutation-boundary.ts",
+      "suite": "scripts/test-p5-final-mutation-boundary.sh",
+      "expectFailing": ["signal_helper_structure"],
+      "edits": [{
+        "find": "            spawnSync(helper, [String(pid), startTime, String(9)], { env: {}, stdio: \"ignore\", timeout: 1000 });",
+        "replace": "            killProcessGroup(pid, \"SIGKILL\");"
+      }]
     }
   ]
 }

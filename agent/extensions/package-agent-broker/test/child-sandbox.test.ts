@@ -60,7 +60,9 @@ function makeRig(): Rig {
   const agentDir = path.join(base, "agent");
   const packageRoot = path.join(agentDir, "git", "github.com", "psmfd", "pkg");
   const scratchDir = path.join(base, "scratch");
-  fs.mkdirSync(packageRoot, { recursive: true });
+  // Mirror a Git installation. The mask needs an existing mount point
+  // after bubblewrap binds the package read-only.
+  fs.mkdirSync(path.join(packageRoot, ".git"), { recursive: true });
   fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 }); // production scratch is 0700 (ADR-0130)
   const inScopeFile = path.join(packageRoot, "inside.txt");
   fs.writeFileSync(inScopeFile, "in-scope\n");
@@ -435,6 +437,9 @@ test("adversarial: writes land only in scratch — or unavailability is classifi
   assert.notEqual(deniedWrite.status, 0, "a write into the read-only package root MUST fail");
   assert.ok(!fs.existsSync(path.join(rig.packageRoot, "escape.txt")));
 
+  const sibling = path.join(path.dirname(rig.outOfScopeFile), "sibling.txt");
+  assert.notEqual(runSandboxed(rig, touch, [sibling]).status, 0, "synthetic parent must be read-only");
+
   const allowedWrite = runSandboxed(rig, touch, [path.join(rig.scratchDir, "ok.txt")]);
   assert.equal(allowedWrite.status, 0, "a write into scratch MUST succeed");
 });
@@ -481,7 +486,6 @@ test("live: the masked .git is unreadable while package content stays readable",
     return;
   }
   const rig = makeRig();
-  fs.mkdirSync(path.join(rig.packageRoot, ".git"), { recursive: true });
   fs.writeFileSync(path.join(rig.packageRoot, ".git", "config"), "[core]\n");
   const readGit = runSandboxed(rig, "/bin/cat", [path.join(rig.packageRoot, ".git", "config")]);
   assert.notEqual(readGit.status, 0, ".git read must be denied");

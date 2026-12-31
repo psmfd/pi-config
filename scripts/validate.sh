@@ -12,6 +12,10 @@
 #   ./scripts/validate.sh           normal output
 #   VERBOSE=1 ./scripts/validate.sh detailed per-file output
 #
+# stdin is redirected to /dev/null at startup (#1154), so no `< /dev/null` is
+# needed when running from an agent harness or any caller whose stdin never
+# reaches EOF.
+#
 # Designed for CI and pre-PR gates. See agent/rules/post-implementation-review.md.
 #
 # Exit codes:
@@ -20,6 +24,24 @@
 #   2 — environment failure (missing dependency, not in repo)
 
 set -uo pipefail
+
+# Detach fd 0 (#1154). Under an agent harness (and in a GitHub Actions step)
+# the validator's stdin is a socket or pipe that never reaches EOF; a child
+# that reads stdin to EOF before it works (pi does, in every mode except rpc —
+# #1152) blocks forever, and any descendant could read from or write to that
+# channel. No stage reads the validator's own stdin: every `read` below is fed
+# by a here-string, heredoc, pipe, or process substitution, and the validator
+# is a CI gate with no interactive step. Scope: only fd 0 changes; fds 1/2 and
+# the controlling tty are untouched. Top-level children inherit /dev/null; a
+# command inside a `while read` body inherits that loop's fd 0 and still needs
+# its own redirect. An unredirected `read` loop would now iterate zero times
+# instead of hanging, so keep every loop explicitly fed. npx assumes --yes off
+# a non-tty; every npx call site passes --yes with a pinned version. In default
+# (non-POSIX) mode bash does not exit on a failed redirect-only `exec`, so the
+# guard keeps this fail-closed on the exit-2 environment contract; under POSIX
+# mode the shell exits on the redirect error itself. §9f-bis checks the line
+# is still here, above the first stage, and in effect.
+exec </dev/null || { echo "validate.sh: cannot detach stdin from /dev/null" >&2; exit 2; }
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR" || { echo "validate.sh: cannot cd to $REPO_DIR" >&2; exit 1; }
@@ -521,13 +543,8 @@ else
 fi
 
 # --- 6b-bis. Secret-pattern lockstep gate (#499, #922, ADR-0071/0088) ------
-# The secret detector set remains semantically aligned across three files. The
-# two TypeScript copies use the same V8 regex, while the standalone shell hook
-# uses bounded awk length checks for JWTs because BSD grep rejects interval
-# maxima above 255. Common grep-safe fragments stay verbatim across all three;
-# JWT parity is checked as an exact regex in TS and as explicit bounds plus the
-# three-segment candidate shape in shell. Behavioral boundary tests run in the
-# secrets-guard hook suite below.
+# Verify the shared fragments plus each engine's JWT expression.
+# The staged Git hook and V8 use different matching strategies.
 info "Secret-pattern lockstep gate (#499, #922)"
 sp_files="agent/extensions/secrets-guard/index.ts agent/extensions/shared/secret-scan.ts hooks/secrets-guard.sh"
 sp_ts_files="agent/extensions/secrets-guard/index.ts agent/extensions/shared/secret-scan.ts"
@@ -538,19 +555,8 @@ sp_common_fragments=(
   'github_pat_[A-Za-z0-9_]{82,}'
   '[Aa]uthorization: [Bb]earer [A-Za-z0-9._~+/=-]{20,}'
 )
-sp_jwt_ts='eyJ[A-Za-z0-9_-]{10,4000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,4000}(?![A-Za-z0-9_-])'
-# shellcheck disable=SC2016  # fixed-string checks intentionally keep $variables literal
-sp_jwt_hook_fragments=(
-  'JWT_SEGMENT_MIN=10'
-  'JWT_SEGMENT_MAX=4000'
-  'awk -v min="$JWT_SEGMENT_MIN" -v max="$JWT_SEGMENT_MAX"'
-  'split($0, chunks, /[^A-Za-z0-9_.-]+/)'
-  'valid_header_suffix(segments[segment_index])'
-  'valid_prefixed(segments[segment_index + 1])'
-  'valid_signature(segments[segment_index + 2])'
-  'scan_signed_jwt "$file"'
-  'scan_content "$full_path"'
-)
+sp_jwt_ts='(?:^|[^A-Za-z0-9_-])(?=[A-Za-z0-9_-]*eyJ[A-Za-z0-9_-]{10})[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+sp_jwt_hook='eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
 sp_bad=0
 for sp_file in $sp_files; do
   if [ ! -f "$sp_file" ]; then
@@ -571,18 +577,15 @@ for sp_file in $sp_ts_files; do
   sp_active="$(grep -vE '^[[:space:]]*(#|//|\*|/\*)' "$sp_file")"
   sp_jwt_hits="$(printf '%s\n' "$sp_active" | grep -cF -- "$sp_jwt_ts" || true)"
   if [ "${sp_jwt_hits:-0}" -eq 0 ]; then
-    err "secret-lockstep: $sp_file active lines are missing canonical bounded JWT regex"
+    err "secret-lockstep: $sp_file active lines are missing canonical JWT regex"
     sp_bad=1
   fi
 done
 sp_active="$(grep -vE '^[[:space:]]*#' hooks/secrets-guard.sh)"
-for sp_frag in "${sp_jwt_hook_fragments[@]}"; do
-  sp_hook_hits="$(printf '%s\n' "$sp_active" | grep -cF -- "$sp_frag" || true)"
-  if [ "${sp_hook_hits:-0}" -eq 0 ]; then
-    err "secret-lockstep: hooks/secrets-guard.sh active lines are missing bounded JWT scanner fragment: $sp_frag"
-    sp_bad=1
-  fi
-done
+if ! grep -Fq -- "$sp_jwt_hook" <<<"$sp_active"; then
+  err "secret-lockstep: staged scanner is missing the JWT expression"
+  sp_bad=1
+fi
 if [ "$sp_bad" -eq 0 ]; then
   ok "secret-lockstep: all 3 copies carry the canonical detector semantics"
 fi
@@ -612,7 +615,7 @@ vp_check() {
 vp_ts_comments='^[[:space:]]*(#|//|\*|/\*)'
 vp_sh_comments='^[[:space:]]*#'
 # In-session copy: vault anywhere in the basename; FIDO2 basenames present.
-vp_check agent/extensions/secrets-guard/index.ts 'vault[^/]*\.ya?ml$' "$vp_ts_comments"
+vp_check agent/extensions/secrets-guard/index.ts 'path.includes("vault") && /\.ya?ml$/' "$vp_ts_comments"
 vp_check agent/extensions/secrets-guard/index.ts '"id_ecdsa_sk"' "$vp_ts_comments"
 vp_check agent/extensions/secrets-guard/index.ts '"id_ed25519_sk"' "$vp_ts_comments"
 # Pre-commit copy: unanchored vault glob; FIDO2 basenames present.
@@ -1132,6 +1135,27 @@ elif scripts/lib/semver-classify.sh --self-test >/dev/null 2>&1; then
   ok "semver-classify: self-test passed"
 else
   err "semver-classify: self-test failed (run: scripts/lib/semver-classify.sh --self-test)"
+fi
+
+# --- 6f-quinquies. probe-cap shared library self-test (ADR-0164) -----------
+# The wall-clock cap shared by the P2/P4/P5 installed-pi harnesses: GNU
+# timeout resolution, expiry classification (exit 124/137 plus elapsed time),
+# and the captured-output diagnostics, exercised against hang, TERM-immune,
+# exit-124, and noisy stubs. Network-free; about five seconds.
+info "Validating scripts/lib/probe-cap.sh (ADR-0164)"
+# Sourced as well as self-tested: the P2/P4 stages below match the lib's
+# PROBE_CAP_UNCAPPED_TOKEN in captured harness output, so the token is never
+# a second hand-kept string.
+probe_cap_token=""
+if [ ! -x scripts/lib/probe-cap.sh ]; then
+  err "probe-cap: scripts/lib/probe-cap.sh is missing or not executable"
+elif scripts/lib/probe-cap.sh --self-test >/dev/null 2>&1; then
+  ok "probe-cap: self-test passed"
+  # shellcheck source=scripts/lib/probe-cap.sh
+  . scripts/lib/probe-cap.sh
+  probe_cap_token="$PROBE_CAP_UNCAPPED_TOKEN"
+else
+  err "probe-cap: self-test failed (run: scripts/lib/probe-cap.sh --self-test)"
 fi
 
 # --- 6f-ter. Release-signer allowed-signers lockstep (ADR-0087) ------------
@@ -1774,6 +1798,30 @@ MX_TIERS
   done
 fi
 
+# --- 9b-compaction-metrics. compaction ledger self-test (#1145, ADR-0151) ---
+# Regression-tests the ledger parsing and rollup logic against the script's
+# embedded fixture (mktemp under TMPDIR; no ~/.pi and no network). The LIVE report is
+# operator-run against a real events.jsonl and is intentionally NOT CI-gated.
+info "Running compaction-metrics ledger self-test"
+if [ -x scripts/compaction-metrics.sh ]; then
+  if cmx_output="$(scripts/compaction-metrics.sh --self-test 2>&1)"; then
+    if [ "$VERBOSE" = "1" ]; then
+      printf '%s\n' "$cmx_output"
+    fi
+    ok "compaction-metrics: ledger self-test passed"
+  else
+    cmx_status=$?
+    printf '%s\n' "$cmx_output" >&2
+    if [ "$cmx_status" -eq 2 ]; then
+      err "compaction-metrics: self-test environment unavailable (jq); required check skipped"
+    else
+      err "compaction-metrics: ledger self-test failed (exit $cmx_status)"
+    fi
+  fi
+else
+  err "compaction-metrics: scripts/compaction-metrics.sh missing or not executable; required check skipped"
+fi
+
 # --- 9b-token-meter. token-meter test suite (ADR-0073) ---------------------
 info "Running token-meter test suite"
 if [ -x scripts/test-token-meter.sh ]; then
@@ -1908,11 +1956,16 @@ if [ -x scripts/test-p2-tool-ownership.sh ]; then
       printf '%s\n' "$p2o_output"
     fi
     ok "P2 tool ownership: installed-pi probes passed"
+    # The harness output is discarded on success, so surface the one WARN
+    # that changes what the pass means (ADR-0164).
+    case "$p2o_output" in
+      *"${probe_cap_token:-installed-pi probes run uncapped}"*) warn "P2 tool ownership: installed-pi probes ran uncapped (no GNU timeout on this host)" ;;
+    esac
   else
     p2o_status=$?
     printf '%s\n' "$p2o_output" >&2
     if [ "$p2o_status" -eq 2 ]; then
-      err "P2 tool ownership: environment unavailable (jq/node/sha256 tool/pinned pi cache or version; see probe output above); required check skipped"
+      err "P2 tool ownership: environment unavailable (jq/node/sha256 tool, GNU timeout on Linux, pinned pi cache or version; see probe output above); required check skipped"
     else
       err "P2 tool ownership: probe failed (exit $p2o_status)"
     fi
@@ -1950,17 +2003,41 @@ if [ -x scripts/test-p4-native-preflight.sh ]; then
       printf '%s\n' "$p4n_output"
     fi
     ok "P4 expertise native preflight: installed-pi probes passed"
+    case "$p4n_output" in
+      *"${probe_cap_token:-installed-pi probes run uncapped}"*) warn "P4 expertise native preflight: installed-pi probes ran uncapped (no GNU timeout on this host)" ;;
+    esac
   else
     p4n_status=$?
     printf '%s\n' "$p4n_output" >&2
     if [ "$p4n_status" -eq 2 ]; then
-      err "P4 expertise native preflight: environment unavailable (python3/jq/node/id, pinned pi, or fixture install; see output above); required check skipped"
+      err "P4 expertise native preflight: environment unavailable (python3/jq/node/id, GNU timeout on Linux, pinned pi, or fixture install; see output above); required check skipped"
     else
       err "P4 expertise native preflight: probes failed (exit $p4n_status)"
     fi
   fi
 else
   err "P4 expertise native preflight: scripts/test-p4-native-preflight.sh missing or not executable; required check skipped"
+fi
+
+# --- 9b-p5. final expertise mutation boundary (ADR-0157/0160) --------------
+info "Running P5 final mutation-boundary tests"
+if [ -x scripts/test-p5-final-mutation-boundary.sh ]; then
+  if p5m_output="$(scripts/test-p5-final-mutation-boundary.sh 2>&1)"; then
+    if [ "$VERBOSE" = "1" ]; then
+      printf '%s\n' "$p5m_output"
+    fi
+    ok "P5 expertise mutation boundary: component and controlled integration tests passed"
+  else
+    p5m_status=$?
+    printf '%s\n' "$p5m_output" >&2
+    if [ "$p5m_status" -eq 2 ]; then
+      err "P5 expertise mutation boundary: environment unavailable (python3/jq/tar/sha256, GNU timeout, pinned pi, fixture, compiler, or full Landlock on candidate host; see output above); required check skipped"
+    else
+      err "P5 expertise mutation boundary: tests failed (exit $p5m_status)"
+    fi
+  fi
+else
+  err "P5 expertise mutation boundary: scripts/test-p5-final-mutation-boundary.sh missing or not executable; required check skipped"
 fi
 
 # --- 9b-token-cli. token-meter CLI self-test (ADR-0073) --------------------
@@ -2348,6 +2425,38 @@ else
 fi
 if [ "$sl_bad" -eq 0 ]; then
   ok "section-labels: all $sl_count section ordinals in validate.sh are unique"
+fi
+
+# --- 9f-bis. stdin detachment in this script (#1154) ------------------------
+# The `exec </dev/null` at the top of this file is what keeps every stage's
+# subprocess from inheriting a harness stdin that never reaches EOF. Deleting
+# it produces no signal until the next harness-launched run hangs at whichever
+# stage first reads stdin (#1152 took 70 minutes to diagnose). Two checks: the
+# redirect line sits in the preamble above the first `# --- ` section header
+# (a line moved below a stage would pass a position-blind grep), and fd 0
+# really is /dev/null at this point in the run. The runtime leg is tautological
+# when the caller already passes `</dev/null`, which is why the grep leg exists;
+# the grep leg cannot see whether the line executes, which is why the runtime
+# leg exists. If the redirect is legitimately reformatted, fix the pattern
+# rather than deleting the check.
+info "stdin detachment in validate.sh (#1154)"
+sd_bad=0
+sd_self="$REPO_DIR/scripts/validate.sh"
+if ! awk '/^# --- /{exit} {print}' "$sd_self" | grep -qE '^[[:space:]]*exec[[:space:]]+0?<[[:space:]]*/dev/null'; then
+  err "stdin-detach: no 'exec </dev/null' line in the preamble of $sd_self (above the first '# --- ' section header) — stages would inherit the caller's stdin (#1154)"
+  sd_bad=1
+fi
+if [ ! -e /dev/stdin ]; then
+  # /dev/stdin resolves through /proc (Linux) or /dev/fd (macOS); a host without
+  # either cannot evaluate the runtime leg, and that is an environment gap, not
+  # evidence the redirect failed.
+  warn "stdin-detach: /dev/stdin is not resolvable on this host; runtime fd 0 check skipped (#1154)"
+elif ! [ /dev/stdin -ef /dev/null ]; then
+  err "stdin-detach: fd 0 is not /dev/null at §9f-bis — the startup redirect is not in effect (#1154)"
+  sd_bad=1
+fi
+if [ "$sd_bad" -eq 0 ]; then
+  ok "stdin-detach: exec line present in the preamble and fd 0 is /dev/null"
 fi
 
 # --- 10. markdownlint -------------------------------------------------------

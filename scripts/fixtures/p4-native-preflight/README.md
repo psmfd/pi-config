@@ -60,7 +60,9 @@ symlink), otherwise each seam leg would refuse with `P4_PATH_WRITABLE` for an
 environmental reason. The harness probes `P4_TEST_ROOT`,
 `$XDG_CACHE_HOME/pi_config`, `~/.cache/pi_config`, and
 `~/.local/share/agent-expertise` in that order, takes the first that passes,
-and exits 2 naming the offending ancestor when none does.
+and exits 2 naming the offending ancestor when none does. `P4_KEEP_SCRATCH=1`
+retains the scratch tree after the run and prints its path; every installed-pi
+probe runs under the `P4_PROBE_TIMEOUT` wall-clock cap (ADR-0164).
 
 The suite never passes a malformed artifact to Bun. A prior direct
 truncated-ELF probe crashed Bun and is retained only as historical evidence in

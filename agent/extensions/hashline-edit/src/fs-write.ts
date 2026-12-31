@@ -1,14 +1,17 @@
 import { randomUUID } from "crypto";
 import {
-	lstat,
-	mkdir,
-	open,
-	readlink,
-	rename,
-	stat,
-	writeFile,
+ lstat,
+ mkdir,
+ open,
+ readlink,
+ rename,
+ stat,
 } from "fs/promises";
 import { dirname, join, parse, resolve, sep } from "path";
+import {
+ p5BoundaryRequired,
+ writeWithP5Worker,
+} from "../../shared/expertise-mutation-boundary";
 
 export async function resolveMutationTargetPath(path: string): Promise<string> {
 	const absolutePath = resolve(path);
@@ -71,11 +74,19 @@ export async function resolveMutationTargetPath(path: string): Promise<string> {
 export async function writeFileAtomically(
 	path: string,
 	content: string,
-	options?: { alreadyResolved?: true },
+	options?: { alreadyResolved?: true; cwd?: string; signal?: AbortSignal },
 ): Promise<void> {
 	const targetPath = options?.alreadyResolved
 		? path
 		: await resolveMutationTargetPath(path);
+
+	if (p5BoundaryRequired()) {
+		if (!options?.cwd) {
+			throw new Error("[P5_WORKSPACE] hashline edit did not supply its trusted workspace");
+		}
+		await writeWithP5Worker(targetPath, content, options.cwd, options.signal);
+		return;
+	}
 
 	let existingStats: Awaited<ReturnType<typeof stat>> | null = null;
 	try {
@@ -87,10 +98,9 @@ export async function writeFileAtomically(
 	}
 
 	if (existingStats && existingStats.nlink > 1) {
-		// Hard-linked files cannot be atomically replaced without breaking inode
-		// sharing, so preserve links by updating existing inode in place.
-		await writeFile(targetPath, content, "utf-8");
-		return;
+		throw new Error(
+			"[P5_LINKS] Refusing to replace a file with multiple hard links.",
+		);
 	}
 
 	const dir = dirname(targetPath);

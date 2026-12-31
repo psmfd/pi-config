@@ -72,7 +72,7 @@ export function assertMutationAllowed(
 	const root = realCwd(cwd);
 	if (!isWithin(mutationTargetPath, root)) {
 		throw new Error(
-			`[E_CONTAINMENT] Refusing to edit ${displayPath}: the resolved target (${mutationTargetPath}) is outside the session workspace (${root}). If the file is reached through a symlink, edit it at its real location from a session rooted there. (Operator override: PI_HASHLINE_ALLOW_OUTSIDE_CWD=1.)`,
+			`[E_CONTAINMENT] Refusing to edit ${displayPath}: the resolved target (${mutationTargetPath}) is outside the session workspace (${root}). If the file is reached through a symlink, edit it at its real location from a session rooted there. (Operator override before P5 activation only: PI_HASHLINE_ALLOW_OUTSIDE_CWD=1.)`,
 		);
 	}
 }

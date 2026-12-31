@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -26,6 +27,12 @@ import {
 } from "../../../agent/extensions/shared/expertise-native-runtime.ts";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+const secureDirectoryTree = (root) => {
+  chmodSync(root, 0o700);
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory()) secureDirectoryTree(join(root, entry.name));
+  }
+};
 
 // Every ELF mutation below targets a byte offset measured from the pinned
 // vec0.so (readelf -l / -V). expectWord() asserts the field still holds the
@@ -70,7 +77,7 @@ function refreshPolicy(root, policy, refreshArtifact = false) {
   const selector = {
     generation: policy.generation,
     manifestSha256,
-    schemaVersion: 1,
+    schemaVersion: 2,
   };
   writeFileSync(target.selector, canonicalBytes(selector), { mode: 0o600 });
   chmodSync(target.selector, 0o600);
@@ -100,8 +107,10 @@ function mutateArtifactAndManifest(root, mutateBytes) {
   writeFileSync(target.artifact, changed, { mode: 0o600 });
   chmodSync(target.artifact, 0o600);
   rewriteManifest(root, (manifest) => {
-    manifest.files[0].sha256 = hash(changed);
-    manifest.files[0].size = changed.length;
+    const entry = manifest.files.find((item) => item.path === PRODUCTION_NATIVE_POLICY.artifact.path);
+    if (!entry) throw new Error("P4 fixture could not find the native artifact manifest entry");
+    entry.sha256 = hash(changed);
+    entry.size = changed.length;
   });
 }
 
@@ -163,18 +172,12 @@ function testRuntimeFacts() {
 
 function prepareScenario(baseRoot, scenarioRoot, scenario) {
   cpSync(baseRoot, scenarioRoot, { recursive: true, force: false, errorOnExist: true });
-  chmodSync(scenarioRoot, 0o700);
+  secureDirectoryTree(scenarioRoot);
   let policy = structuredClone(PRODUCTION_NATIVE_POLICY);
   let expectedUid = process.geteuid();
   const runtime = testRuntimeFacts();
   const target = paths(scenarioRoot);
   const generationRoot = dirname(dirname(dirname(target.artifact)));
-  for (const directory of [
-    join(scenarioRoot, "generations"),
-    generationRoot,
-    join(generationRoot, "native"),
-    join(generationRoot, "native", "sqlite-vec"),
-  ]) chmodSync(directory, 0o700);
 
   switch (scenario) {
     case "valid_spy":

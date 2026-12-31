@@ -10,6 +10,12 @@ Linux-only in effect — Landlock is a Linux LSM. On macOS/Windows the
 extension emits a one-time inert notice and exports nothing (confinement on
 those hosts is the Seatbelt leg, #707).
 
+A2/P5 protected local mutation does **not** rely on this rollout surface.
+[`expertise-mutation-boundary`](../expertise-mutation-boundary/README.md) invokes
+a separately installed strict wrapper through a Linux child subreaper. That wrapper has no advisory/off
+mode, `shellPath`, launcher override, extra-grant file, or bypass; any rollout
+switch here makes protected readiness unavailable (ADR-0160).
+
 ## What it does
 
 The environment contract is session-scoped. Every `session_start` first revokes

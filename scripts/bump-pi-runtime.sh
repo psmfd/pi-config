@@ -33,7 +33,7 @@
 #   --dry-run            Run the full verification pipeline (SHA256SUMS
 #                        download + attestation verify + staged checksum-shape
 #                        check + fetch/self-test of the TARGET tag + archive
-#                        attestation re-verify) with zero repo writes.
+#                        attestation re-verify + subagent source audit) with zero repo writes.
 #   --no-exec-self-test  Fetch, checksum, extract and attestation-re-verify
 #                        the archive but do NOT execute the binary. For the
 #                        write job of the two-job CI split (ADR-0092): the
@@ -79,7 +79,6 @@ summary() {
 usage() { sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 RELEASE_REPO="psmfd/pi"
-UPSTREAM_REPO="earendil-works/pi"
 VENDOR_DIR="$REPO_DIR/agent/vendor/pi"
 VERSION_FILE="$VENDOR_DIR/VERSION"
 CHECKSUMS_FILE="$VENDOR_DIR/CHECKSUMS"
@@ -193,15 +192,11 @@ ok checksums "staged CHECKSUMS shape valid ($(wc -l < "$tmp/CHECKSUMS.new" | tr 
 # a scratch vendor dir carries the staged VERSION/CHECKSUMS so fetch_pi_binary
 # validates the new tag end-to-end before promotion.
 #
-# Cache placement differs by mode (review finding): --dry-run uses a scratch
-# cache (zero footprint). The WRITE path uses the REAL cache root — the later
-# PATCH_MANIFEST regeneration (validate-subagent-drift.sh) resolves the new
-# tag's upstream snapshot at $CACHE_ROOT/pi-<tag>/, which a scratch cache
-# never populates, so a fresh CI runner would otherwise always fall to the
-# manual-intervention WARN path. On an ephemeral runner the real cache is
-# empty (full verification always runs); a warm local cache skips
-# re-verification on hit — the same documented #109 gap as the manual
-# runbook. Cross-RUN caching (actions/cache) remains prohibited (ADR-0092).
+# --dry-run uses a scratch cache (zero footprint). The write path populates
+# the real cache for later validation, but neither the source audit nor its
+# manifest refresh trusts that extracted tree. Both use the attestation-verified
+# archive below. Warm binary cache verification remains the documented #109
+# gap. Cross-run caching (actions/cache) remains prohibited (ADR-0092).
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/pi_config"
 stage_vendor="$tmp/vendor"
 mkdir -p "$stage_vendor"
@@ -234,11 +229,72 @@ archive="$(find "$fetch_cache/downloads" -name "pi-*-${TARGET}.*" -type f 2>/dev
 if [ -z "$archive" ]; then
   fatal attest-archive "fetched archive not found under the scratch cache — cannot re-verify"
 fi
+# Attestation proves producer identity, not membership in this target release.
+# Warm binary cache hits skip fetch-time checksum verification, so bind this
+# selected archive to the newly attested target digest before auditing it.
+if ! expected_archive="$(_fpb_lookup_checksum "$stage_vendor/CHECKSUMS" "$(basename "$archive")")" ||
+    ! _fpb_verify_sha256 "$archive" "$expected_archive"; then
+  fatal checksum-archive "selected archive does not match the attested target CHECKSUMS — nothing written"
+fi
+ok checksum-archive "selected archive matches attested target CHECKSUMS"
 if ! gh attestation verify "$archive" --repo "$RELEASE_REPO" \
     --signer-workflow "${RELEASE_REPO}/${SIGNER_WORKFLOW}" >/dev/null 2>&1; then
   fatal attest-archive "fetched archive attestation verification FAILED — nothing written"
 fi
 ok attest-archive "fetched archive attestation verified ($(basename "$archive"))"
+
+# --- Subagent source audit (#1130; WARN-only, never auto-resolved) ------------
+# Compare verified archive members, not GitHub's capped compare-file listing
+# or the mutable extracted cache. Reading exact members to stdout avoids
+# extracting arbitrary paths. Unknown evidence must never refresh the manifest.
+audit_subagent_source() {
+  local name
+  command -v node >/dev/null 2>&1 || return 1
+  command -v tar >/dev/null 2>&1 || return 1
+  mkdir -p "$tmp/subagent-audit" || return 1
+  for name in index.ts agents.ts; do
+    tar -xOf "$archive" "pi/examples/extensions/subagent/$name" > "$tmp/subagent-audit/$name.raw" 2>/dev/null || return 1
+    # Match validate-subagent-drift.sh's CR-normalisation exactly.
+    sed -e 's/\r$//' "$tmp/subagent-audit/$name.raw" > "$tmp/subagent-audit/$name" || return 1
+  done
+  node - "$tmp/subagent-audit" "$CURRENT" <<'NODE'
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+try {
+  const [directory, current] = process.argv.slice(2);
+  const manifest = JSON.parse(fs.readFileSync('agent/extensions/subagent/PATCH_MANIFEST.json', 'utf8'));
+  const readme = fs.readFileSync('agent/extensions/subagent/README.md', 'utf8');
+  const paired = readme.match(/Vendored from pi (\d+\.\d+\.\d+)/)?.[1];
+  const base = current.match(/^v(\d+\.\d+\.\d+)(?:-psmfd\.\d+)?$/)?.[1];
+  if (!paired || !base || manifest.manifestVersion !== 2 || manifest.pinnedPiVersion !== current ||
+      manifest.upstreamRelativePath !== 'examples/extensions/subagent') throw new Error('invalid pairing');
+  // Older source pairing is legitimate when intervening bumps were unchanged.
+  const a = paired.split('.').map(Number), b = base.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] > b[i]) throw new Error('pairing newer than manifest pin');
+    if (a[i] < b[i]) break;
+  }
+  const names = ['index.ts', 'agents.ts'];
+  if (Object.keys(manifest.trackedFiles).sort().join(',') !== [...names].sort().join(',')) throw new Error('invalid tracked files');
+  let changed = false;
+  for (const name of names) {
+    const expected = manifest.trackedFiles[name]?.upstreamSha256;
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) throw new Error('invalid hash');
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(`${directory}/${name}`)).digest('hex');
+    if (actual !== expected) changed = true;
+  }
+  console.log(changed ? 'changed' : 'unchanged');
+} catch {
+  process.exitCode = 1;
+}
+NODE
+}
+SUBAGENT_AUDIT="$(audit_subagent_source 2>/dev/null)" || SUBAGENT_AUDIT="unknown"
+case "$SUBAGENT_AUDIT" in
+  unchanged) ok subagent-audit "audit: unchanged — verified archive sources match paired manifest hashes" ;;
+  changed) warn subagent-audit "audit: changed — Procedure B re-pair audit REQUIRED before merge (docs/vendor-updates.md § Subagent extension)" ;;
+  *) SUBAGENT_AUDIT="unknown"; warn subagent-audit "audit: unknown — archive sources or pairing metadata unavailable/invalid; audit manually (docs/vendor-updates.md § Subagent extension)" ;;
+esac
 
 if [ "$DRY_RUN" = 1 ]; then
   ok dry-run "all verification gates passed for ${TARGET}; no files written"
@@ -286,34 +342,22 @@ for target_name in extension-deps settings-example; do
 done
 ok coupled-pins "runtime-coupled pins aligned to ${tgt_base}"
 
-# --- Subagent re-pair audit signal (WARN-only; never auto-resolved) ------------
-SUBAGENT_AUDIT="unknown"
-old_paired="$(grep -oE 'Vendored from pi [0-9]+\.[0-9]+\.[0-9]+' agent/extensions/subagent/README.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
-if [ -z "$old_paired" ]; then
-  warn subagent-audit "could not read the paired pi version from the subagent README — audit manually (docs/vendor-updates.md § Subagent extension)"
-elif [ "$old_paired" = "$tgt_base" ]; then
-  SUBAGENT_AUDIT="unchanged"
-  ok subagent-audit "subagent snapshot already paired to ${tgt_base}"
-else
-  changed="$(gh api "repos/${UPSTREAM_REPO}/compare/v${old_paired}...v${tgt_base}" \
-    --jq '[.files[]?.filename | select(startswith("examples/extensions/subagent/") or startswith("packages/coding-agent/examples/extensions/subagent/"))] | length' 2>/dev/null || true)"
-  if [ -z "$changed" ]; then
-    warn subagent-audit "could not resolve upstream compare v${old_paired}...v${tgt_base} — audit manually (docs/vendor-updates.md § Subagent extension)"
-  elif [ "$changed" -gt 0 ]; then
-    SUBAGENT_AUDIT="changed"
-    warn subagent-audit "upstream subagent example changed (${changed} file(s)) between v${old_paired} and v${tgt_base} — Procedure B re-pair audit REQUIRED before merge (docs/vendor-updates.md § Subagent extension)"
-  else
-    SUBAGENT_AUDIT="unchanged"
-    ok subagent-audit "upstream subagent example unchanged v${old_paired}..v${tgt_base} — pairing at ${old_paired} remains current"
-  fi
-fi
+# --- Subagent manifest refresh (audit computed before promotion) ---------------
 
 # PATCH_MANIFEST pinnedPiVersion refresh: safe ONLY when the audit proved the
 # upstream source unchanged and no vendored subagent source is dirty — the
 # documented anti-pattern is regenerating after source edits without a
 # patch-table review (docs/vendor-updates.md § Anti-pattern; ADR-0092 hybrid).
 if [ "$SUBAGENT_AUDIT" = "unchanged" ]; then
-  if git diff --quiet -- agent/extensions/subagent/ && "$SCRIPT_DIR/validate-subagent-drift.sh" --regenerate >/dev/null 2>&1; then
+  # The manifest writer must consume the same verified bytes as the audit,
+  # never the warm extracted cache. Its existing XDG seam needs only these
+  # two source files, not another binary download or extraction.
+  verified_source="$tmp/manifest-cache/pi_config/pi-${TARGET}/pi/examples/extensions/subagent"
+  if git diff --quiet HEAD -- agent/extensions/subagent/ &&
+      mkdir -p "$verified_source" &&
+      cp "$tmp/subagent-audit/index.ts.raw" "$verified_source/index.ts" &&
+      cp "$tmp/subagent-audit/agents.ts.raw" "$verified_source/agents.ts" &&
+      XDG_CACHE_HOME="$tmp/manifest-cache" "$SCRIPT_DIR/validate-subagent-drift.sh" --regenerate >/dev/null 2>&1; then
     ok subagent-manifest "PATCH_MANIFEST pinnedPiVersion refreshed to ${TARGET} (source unchanged; pure pin refresh)"
   else
     warn subagent-manifest "PATCH_MANIFEST regeneration skipped/failed — validate.sh will flag it; resolve manually"

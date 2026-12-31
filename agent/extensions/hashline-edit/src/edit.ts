@@ -732,7 +732,7 @@ function buildEditToolDefinition(): EditToolDefinition {
 			await writeFileAtomically(
 				mutationTargetPath,
 				bom + restoreLineEndings(result, originalEnding),
-				{ alreadyResolved: true },
+				{ alreadyResolved: true, cwd: ctx.cwd, signal },
 			);
 			recordAppliedEdit(mutationTargetPath, appliedPayloadKey);
 
@@ -758,5 +758,10 @@ function buildEditToolDefinition(): EditToolDefinition {
 }
 
 export function registerEditTool(pi: ExtensionAPI): void {
-	pi.registerTool(buildEditToolDefinition());
+	const definition = buildEditToolDefinition();
+	pi.registerTool(definition);
+	if (process.env.PI_P5_TEST_PROBE === "1") {
+		const testGlobal = globalThis as typeof globalThis & { __piP5EditDefinition?: EditToolDefinition };
+		testGlobal.__piP5EditDefinition = definition;
+	}
 }

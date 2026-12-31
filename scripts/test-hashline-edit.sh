@@ -59,10 +59,10 @@ TSX_VERSION="${TSX_VERSION:-4.19.2}"
 
 set +e
 if [ "$VERBOSE" = "1" ]; then
-  npx --yes "tsx@${TSX_VERSION}" --test "${test_files[@]}"
+  PI_P5_TEST_PREACTIVATION=1 npx --yes "tsx@${TSX_VERSION}" --test "${test_files[@]}"
   status=$?
 else
-  output=$(npx --yes "tsx@${TSX_VERSION}" --test "${test_files[@]}" 2>&1)
+  output=$(PI_P5_TEST_PREACTIVATION=1 npx --yes "tsx@${TSX_VERSION}" --test "${test_files[@]}" 2>&1)
   status=$?
   if [ "$status" -ne 0 ]; then
     printf '%s\n' "$output" >&2

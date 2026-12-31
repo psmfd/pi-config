@@ -69,7 +69,7 @@ case "$*" in
           # the pi-sbom line the script must exclude.
           {
             for p in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-              printf '%064d  pi-%s-v0.80.7-psmfd.1.tar.gz\n' 1 "$p"
+              printf '%s  pi-%s-v0.80.7-psmfd.1.tar.gz\n' "${SHIM_ARCHIVE_SHA256:-$(printf '%064d' 1)}" "$p"
             done
             for p in windows-arm64 windows-x64; do
               printf '%064d  pi-%s-v0.80.7-psmfd.1.zip\n' 1 "$p"
@@ -86,6 +86,8 @@ case "$*" in
       *) exit 0 ;;
     esac ;;
 esac
+# Model a capped compare response omitting subagent paths (#1130).
+case "$*" in *'/compare/'*) printf '0\n'; exit 0 ;; esac
 exit 1
 SHIM
 chmod +x "$shim/gh"
@@ -145,22 +147,37 @@ git -C "$fx" checkout -q -- agent/vendor/pi/CHECKSUMS
 # --- Promote/write path (review finding: previously untested) ----------------
 # Stub the composed validators so the test exercises THIS script's
 # orchestration (they have their own suites); pre-stage the fetch cache
-# (cache hits skip download — #109) so promotion is reachable offline; the
-# subagent README is paired to the TARGET base so the audit resolves
-# "unchanged" without network and the manifest-regen stub must fire.
+# (cache hits skip download — #109) so promotion is reachable offline. The
+# paired manifest hashes match the target archive despite the older pairing;
+# the manifest-regen stub must fire.
 for stub in validate-pi-vendor.sh check-ext-ref-drift.sh validate-subagent-drift.sh; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/stub-calls.log"\nexit 0\n' "$stub" "$work" > "$fx/scripts/$stub"
   chmod +x "$fx/scripts/$stub"
 done
-printf '> **Vendored from pi 0.80.7** stub\n' > "$fx/agent/extensions/subagent/README.md"
+tree="$work/archive-tree"
+mkdir -p "$tree/pi/examples/extensions/subagent"
+printf 'index baseline\n' > "$tree/pi/examples/extensions/subagent/index.ts"
+printf 'agents baseline\n' > "$tree/pi/examples/extensions/subagent/agents.ts"
+node - "$tree" "$fx/agent/extensions/subagent/PATCH_MANIFEST.json" <<'NODE'
+const fs = require('node:fs'), crypto = require('node:crypto');
+const [tree, output] = process.argv.slice(2);
+const trackedFiles = Object.fromEntries(['index.ts', 'agents.ts'].map(name => [name, {
+  upstreamSha256: crypto.createHash('sha256').update(fs.readFileSync(`${tree}/pi/examples/extensions/subagent/${name}`, 'utf8').replace(/\r$/gm, '')).digest('hex'),
+}]));
+fs.writeFileSync(output, JSON.stringify({ manifestVersion: 2, pinnedPiVersion: 'v0.80.6-psmfd.1', upstreamRelativePath: 'examples/extensions/subagent', trackedFiles }));
+NODE
 git -C "$fx" add -A && git -C "$fx" -c user.name=t -c user.email=t@t commit -qm stubs
+fixture_commit="$(git -C "$fx" rev-parse HEAD)"
 fxcache="$work/cache/pi_config"
 mkdir -p "$fxcache/pi-v0.80.7-psmfd.1/pi" "$fxcache/downloads"
 printf '#!/bin/sh\necho 0.80.7\n' > "$fxcache/pi-v0.80.7-psmfd.1/pi/pi"
 chmod +x "$fxcache/pi-v0.80.7-psmfd.1/pi/pi"
-for p in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-  printf 'dummy-archive\n' > "$fxcache/downloads/pi-${p}-v0.80.7-psmfd.1.tar.gz"
-done
+make_archive() {
+  tar -czf "$fxcache/downloads/pi-linux-x64-v0.80.7-psmfd.1.tar.gz" -C "$tree" pi
+  SHIM_ARCHIVE_SHA256="$(shasum -a 256 "$fxcache/downloads/pi-linux-x64-v0.80.7-psmfd.1.tar.gz" | awk '{print $1}')"
+  export SHIM_ARCHIVE_SHA256
+}
+make_archive
 
 if PATH="$shim:$PATH" GH_SHIM_MODE=promote XDG_CACHE_HOME="$work/cache" \
     "$fx/scripts/bump-pi-runtime.sh" --tag v0.80.7-psmfd.1 --no-exec-self-test >/dev/null 2>&1; then
@@ -185,6 +202,138 @@ grep -q -- '--fix --target extension-deps' "$work/stub-calls.log" \
 grep -q -- '--regenerate' "$work/stub-calls.log" \
   && t_ok promote "PATCH_MANIFEST regeneration fired (audit=unchanged, tree clean)" \
   || t_err promote "manifest regeneration did not fire on the pure-pin-refresh path"
+
+# Real CLI orchestration; isolate the composed fetch helper from the network.
+# Keep real checksum helpers; override only network/cache acquisition.
+cat >> "$fx/scripts/lib/fetch-pi-binary.sh" <<'FETCH'
+fetch_pi_binary() {
+  local cache=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in --cache-dir) cache="$2"; shift 2 ;; *) shift ;; esac
+  done
+  mkdir -p "$cache/downloads"
+  if [ "$cache" != "$AUDIT_CACHE" ]; then
+    cp "$AUDIT_CACHE/downloads/"* "$cache/downloads/"
+  fi
+}
+_fpb_self_test() { fetch_pi_binary "$@"; }
+FETCH
+audit_case() {
+  local label="$1" expected="$2" mode="${3:-write}" rc=0
+  git -C "$fx" checkout -q "$fixture_commit" -- agent
+  case "$label" in
+    malformed) printf '{' > "$fx/agent/extensions/subagent/PATCH_MANIFEST.json" ;;
+    pairing) printf '> **Vendored from pi 9.0.0** stub\n' > "$fx/agent/extensions/subagent/README.md" ;;
+    missing-manifest) rm "$fx/agent/extensions/subagent/PATCH_MANIFEST.json" ;;
+  esac
+  git -C "$fx" add agent && git -C "$fx" -c user.name=t -c user.email=t@t commit --allow-empty -qm "$label"
+  : > "$work/stub-calls.log"
+  cp -R "$fx/agent" "$work/agent-before-$label-$mode"
+  local args=(--tag v0.80.7-psmfd.1 --no-exec-self-test)
+  [ "$mode" = dry ] && args+=(--dry-run)
+  PATH="$shim:$PATH" GH_SHIM_MODE=promote XDG_CACHE_HOME="$work/cache" AUDIT_CACHE="$fxcache" \
+    "$fx/scripts/bump-pi-runtime.sh" "${args[@]}" > "$work/audit.log" 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q "audit: $expected" "$work/audit.log"; then
+    t_ok "$label-$mode" "audit=$expected"
+  else
+    t_err "$label-$mode" "wrong status/exit"
+  fi
+  if [ "$expected" != unchanged ] || [ "$mode" = dry ]; then
+    if grep -q -- '--regenerate' "$work/stub-calls.log"; then
+      t_err "$label-$mode" "unsafe regeneration invoked"
+    elif diff -rq "$work/agent-before-$label-$mode/extensions/subagent" "$fx/agent/extensions/subagent" >/dev/null; then
+      t_ok "$label-$mode" "manifest bytes untouched, regeneration not called"
+    else
+      t_err "$label-$mode" "subagent files changed"
+    fi
+  else
+    if grep -q -- '--regenerate' "$work/stub-calls.log"; then
+      t_ok "$label-$mode" "unchanged permits regeneration"
+    else
+      t_err "$label-$mode" "missing regeneration"
+    fi
+  fi
+  if [ "$mode" = dry ]; then
+    if diff -rq "$work/agent-before-$label-$mode" "$fx/agent" >/dev/null; then
+      t_ok "$label-$mode" "dry-run repository bytes unchanged"
+    else
+      t_err "$label-$mode" "dry-run wrote repository"
+    fi
+  fi
+}
+printf 'index changed\n' > "$tree/pi/examples/extensions/subagent/index.ts"
+make_archive
+audit_case truncated changed
+audit_case truncated changed dry
+printf 'index baseline\r\n' > "$tree/pi/examples/extensions/subagent/index.ts"
+make_archive
+audit_case crlf unchanged
+audit_case crlf unchanged dry
+rm "$tree/pi/examples/extensions/subagent/agents.ts"
+make_archive
+audit_case missing-source unknown
+audit_case missing-source unknown dry
+printf 'agents baseline\n' > "$tree/pi/examples/extensions/subagent/agents.ts"
+make_archive
+audit_case malformed unknown
+audit_case pairing unknown
+audit_case missing-manifest unknown
+
+# Real manifest writer: a poisoned warm cache must not become provenance.
+git -C "$fx" checkout -q "$fixture_commit" -- agent
+cp "$tree/pi/examples/extensions/subagent/"*.ts "$fx/agent/extensions/subagent/"
+git -C "$fx" add agent && git -C "$fx" -c user.name=t -c user.email=t@t commit -qm local-sources
+fixture_commit="$(git -C "$fx" rev-parse HEAD)"
+cp "$SCRIPT_DIR/validate-subagent-drift.sh" "$fx/scripts/real-validate-subagent-drift.sh"
+cat > "$fx/scripts/validate-subagent-drift.sh" <<STUB
+#!/usr/bin/env bash
+echo "validate-subagent-drift.sh \$*" >> "$work/stub-calls.log"
+exec "$fx/scripts/real-validate-subagent-drift.sh" "\$@"
+STUB
+mkdir -p "$fxcache/pi-v0.80.7-psmfd.1/pi/examples/extensions/subagent"
+for name in index.ts agents.ts; do
+  printf 'poisoned cache\n' > "$fxcache/pi-v0.80.7-psmfd.1/pi/examples/extensions/subagent/$name"
+done
+audit_case poisoned-cache unchanged
+if node - "$fx/agent/extensions/subagent/PATCH_MANIFEST.json" "$work/agent-before-poisoned-cache-write/extensions/subagent/PATCH_MANIFEST.json" <<'NODE'
+const fs = require('node:fs');
+const [after, before] = process.argv.slice(2).map(p => JSON.parse(fs.readFileSync(p, 'utf8')));
+if (after.pinnedPiVersion !== 'v0.80.7-psmfd.1') process.exit(1);
+for (const name of ['index.ts', 'agents.ts']) {
+  if (after.trackedFiles[name].upstreamSha256 !== before.trackedFiles[name].upstreamSha256) process.exit(1);
+}
+NODE
+then
+  t_ok provenance "real writer retains archive-verified hashes despite poisoned cache"
+else
+  t_err provenance "real writer recorded unverified cache hashes"
+fi
+
+# A validly attested archive from another release must not pass by renaming.
+# The shim accepts its attestation; the target checksum still binds the old bytes.
+printf 'different release package\n' > "$tree/pi/release-marker"
+tar -czf "$fxcache/downloads/pi-linux-x64-v0.80.7-psmfd.1.tar.gz" -C "$tree" pi
+for mode in write dry; do
+  git -C "$fx" checkout -q "$fixture_commit" -- agent
+  git -C "$fx" -c user.name=t -c user.email=t@t commit --allow-empty -qm archive-substitution
+  cp -R "$fx/agent" "$work/before-substitution-$mode"
+  : > "$work/stub-calls.log"
+  args=(--tag v0.80.7-psmfd.1 --no-exec-self-test)
+  [ "$mode" = dry ] && args+=(--dry-run)
+  rc=0
+  PATH="$shim:$PATH" GH_SHIM_MODE=promote XDG_CACHE_HOME="$work/cache" AUDIT_CACHE="$fxcache" \
+    "$fx/scripts/bump-pi-runtime.sh" "${args[@]}" > "$work/substitution-$mode.log" 2>&1 || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q 'ERROR \[checksum-archive\]' "$work/substitution-$mode.log"; then
+    t_ok "substitution-$mode" "target checksum rejects attested wrong-release bytes"
+  else
+    t_err "substitution-$mode" "wrong-release archive not rejected by checksum gate"
+  fi
+  if diff -rq "$work/before-substitution-$mode" "$fx/agent" >/dev/null && [ ! -s "$work/stub-calls.log" ]; then
+    t_ok "substitution-$mode" "no repository writes or post-promotion validators"
+  else
+    t_err "substitution-$mode" "archive substitution reached promotion"
+  fi
+done
 
 printf '==================================\n'
 if [ "$fail" -eq 0 ]; then

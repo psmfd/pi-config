@@ -14,6 +14,12 @@ date: 2026-09-01
 > (2026-09-04): the P4 required stage `9b-p4` this ADR names is delivered; its
 > evidence boundary (loader-free seam legs versus Linux ARM64 production legs)
 > and the pi-executable-digest pin are recorded there.
+>
+> **Review outcome (2026-09-09, pi `v0.85.1-psmfd.1` bump, #1109):**
+> the built-in `write` result text pin moved to `Successfully wrote to <path>`
+> (upstream earendil-works/pi#8979). The P2 probe was re-pinned after review as a
+> contract-shape change; the P5 policy constant was re-measured under ADR-0159 and
+> shipped as generation `linux-arm64-v3.json`.
 
 ## Context and problem statement
 

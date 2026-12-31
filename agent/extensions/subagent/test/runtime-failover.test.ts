@@ -77,6 +77,21 @@ writeFileSync(
   ].join("\n"),
 );
 
+// This file models a top-level orchestrator. Keep its tests serial: HOME,
+// argv, fake-child controls, and availability caches are process-global.
+// PI_CODING_AGENT_DIR alone does not isolate readLocalRole's user-home lookup.
+const envKeys = [
+  "HOME", "USERPROFILE", "PI_SUBAGENT_DEPTH", "PI_CODING_AGENT_DIR",
+  "FAILOVER_CAPTURE", "FAILOVER_RATE_LIMIT_MODELS", "FAILOVER_GENERIC_ERROR_MODELS",
+  "FAILOVER_STDERR_RATE_LIMIT_MODELS", "FAILOVER_TOOL_FIRST_MODELS", "FAILOVER_DELAY_MS",
+] as const;
+const savedEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+const homeDir = join(baseDir, "home");
+mkdirSync(homeDir);
+process.env.HOME = homeDir;
+process.env.USERPROFILE = homeDir;
+// Dedicated spawn-integration tests still assert refusal at the depth limit.
+delete process.env.PI_SUBAGENT_DEPTH;
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.FAILOVER_CAPTURE = capturePath;
 const realArgv1 = process.argv[1];
@@ -179,6 +194,10 @@ beforeEach(() => {
 
 after(async () => {
   process.argv[1] = realArgv1;
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   clearAvailabilitySnapshot();
   clearSessionUnavailable();
   await rm(baseDir, { recursive: true, force: true });

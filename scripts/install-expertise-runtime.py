@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Install a digest-attested local-expertise runtime generation (A2/P3).
+"""Install a digest-attested local-expertise runtime generation (A2/P3/P5).
 
-P3 installs bytes only. It deliberately does not parse ELF/ABI metadata, call
-Bun's native loader, implement provider behavior, or install P5 executors.
+Schema v1 retains the P3 sqlite-vec-only generation. Schema v2 installs the
+P5 closed executable/extension generation and migrates the selector atomically.
 
 Exit codes: 0 installed, selected, or revalidated; 1 a classified refusal
 (digest, inventory, mode, owner, link, path, or selector check failed);
@@ -29,16 +29,19 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 
-SCHEMA_VERSION = 1
-SELECTOR_SCHEMA_VERSION = 1
-GENERATION_RE = re.compile(r"^v[0-9]+-linux-arm64-sqlite-vec-v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}$")
+SCHEMA_VERSIONS = {1, 2}
+SELECTOR_SCHEMA_VERSIONS = {1, 2}
+GENERATION_V1_RE = re.compile(r"^v1-linux-arm64-sqlite-vec-v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}$")
+GENERATION_V2_RE = re.compile(r"^v2-linux-arm64-expertise-runtime-[0-9a-f]{12}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 MODE_RE = re.compile(r"^0[67]00$")
 TOP_KEYS = {"schemaVersion", "generation", "platform", "compatibility", "source", "files"}
 PLATFORM_KEYS = {"os", "arch"}
 COMPAT_KEYS = {"pi", "bun", "sqlite"}
-SOURCE_KEYS = {"url", "asset", "sha256"}
+SOURCE_V1_KEYS = {"url", "asset", "sha256"}
+SOURCE_V2_KEYS = {"kind", "path", "sha256"}
 FILE_KEYS = {"path", "archivePath", "sha256", "size", "mode", "role", "version"}
+V2_ROLES = {"native-library", "worker", "signal-helper", "wrapper", "launcher", "extension", "data"}
 
 
 class InstallFailure(Exception):
@@ -118,10 +121,12 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], bytes]:
         fail(f"cannot read a valid UTF-8 JSON runtime manifest: {exc}", 2)
 
     manifest = exact_keys(manifest, TOP_KEYS, "manifest")
-    if manifest["schemaVersion"] != SCHEMA_VERSION:
+    schema_version = manifest["schemaVersion"]
+    if schema_version not in SCHEMA_VERSIONS:
         fail("unsupported runtime manifest schemaVersion", 2)
     generation = manifest["generation"]
-    if not isinstance(generation, str) or not GENERATION_RE.fullmatch(generation):
+    generation_pattern = GENERATION_V1_RE if schema_version == 1 else GENERATION_V2_RE
+    if not isinstance(generation, str) or not generation_pattern.fullmatch(generation):
         fail("manifest generation is malformed", 2)
 
     target = exact_keys(manifest["platform"], PLATFORM_KEYS, "manifest.platform")
@@ -132,12 +137,20 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], bytes]:
     if not all(isinstance(compatibility[key], str) and compatibility[key] for key in COMPAT_KEYS):
         fail("manifest compatibility values must be non-empty strings", 2)
 
-    source = exact_keys(manifest["source"], SOURCE_KEYS, "manifest.source")
-    if not isinstance(source["url"], str) or not source["url"].startswith("https://github.com/asg017/sqlite-vec/releases/download/"):
-        fail("manifest source URL is outside the pinned sqlite-vec release origin", 2)
-    asset = safe_relative_path(source["asset"], "manifest.source.asset")
-    if "/" in asset or not asset.endswith(".tar.gz"):
-        fail("manifest source asset must be one tar.gz basename", 2)
+    if schema_version == 1:
+        source = exact_keys(manifest["source"], SOURCE_V1_KEYS, "manifest.source")
+        if not isinstance(source["url"], str) or not source["url"].startswith("https://github.com/asg017/sqlite-vec/releases/download/"):
+            fail("manifest source URL is outside the pinned sqlite-vec release origin", 2)
+        asset = safe_relative_path(source["asset"], "manifest.source.asset")
+        if "/" in asset or not asset.endswith(".tar.gz"):
+            fail("manifest source asset must be one tar.gz basename", 2)
+    else:
+        source = exact_keys(manifest["source"], SOURCE_V2_KEYS, "manifest.source")
+        if source["kind"] != "repository":
+            fail("schema-v2 manifest source kind must be repository", 2)
+        repository_path = safe_relative_path(source["path"], "manifest.source.path")
+        if not repository_path.endswith(".tar.gz"):
+            fail("schema-v2 repository source must be a tar.gz path", 2)
     if not isinstance(source["sha256"], str) or not SHA256_RE.fullmatch(source["sha256"]):
         fail("manifest source digest is malformed", 2)
 
@@ -146,6 +159,7 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], bytes]:
         fail("manifest files must be a non-empty array", 2)
     installed: set[str] = set()
     archived: set[str] = set()
+    role_counts: dict[str, int] = {}
     for index, raw_file in enumerate(files):
         entry = exact_keys(raw_file, FILE_KEYS, f"manifest.files[{index}]")
         installed_path = safe_relative_path(entry["path"], f"manifest.files[{index}].path")
@@ -160,18 +174,31 @@ def load_manifest(path: Path) -> tuple[dict[str, Any], bytes]:
             fail(f"manifest.files[{index}].size must be a positive integer", 2)
         if not isinstance(entry["mode"], str) or not MODE_RE.fullmatch(entry["mode"]):
             fail(f"manifest.files[{index}].mode must be 0600 or 0700", 2)
-        if entry["role"] not in ("native-library", "executable", "data"):
+        allowed_roles = ("native-library", "executable", "data") if schema_version == 1 else V2_ROLES
+        if entry["role"] not in allowed_roles:
             fail(f"manifest.files[{index}].role is unsupported", 2)
-        if entry["role"] == "executable" and entry["mode"] != "0700":
+        executable_role = entry["role"] == "executable" if schema_version == 1 else entry["role"] in {"worker", "signal-helper", "wrapper", "launcher"}
+        if executable_role and entry["mode"] != "0700":
             fail("executable manifest entries require mode 0700", 2)
-        if entry["role"] != "executable" and entry["mode"] != "0600":
+        if not executable_role and entry["mode"] != "0600":
             fail("non-executable manifest entries require mode 0600", 2)
         if not isinstance(entry["version"], str) or not entry["version"]:
             fail(f"manifest.files[{index}].version must be a non-empty string", 2)
+        role_counts[entry["role"]] = role_counts.get(entry["role"], 0) + 1
 
-    expected_suffix = manifest["files"][0]["sha256"][:12]
-    if not generation.endswith(f"-{expected_suffix}"):
-        fail("manifest generation does not bind the first installed-file digest", 2)
+    if schema_version == 1:
+        expected_suffix = manifest["files"][0]["sha256"][:12]
+        if not generation.endswith(f"-{expected_suffix}"):
+            fail("manifest generation does not bind the first installed-file digest", 2)
+    else:
+        for required_role in ("native-library", "worker", "signal-helper", "wrapper", "launcher"):
+            if role_counts.get(required_role) != 1:
+                fail(f"schema-v2 manifest requires exactly one {required_role} role", 2)
+        identity_manifest = dict(manifest)
+        del identity_manifest["generation"]
+        expected_suffix = sha256_bytes(canonical_manifest_bytes(identity_manifest))[:12]
+        if not generation.endswith(f"-{expected_suffix}"):
+            fail("manifest generation does not bind the full manifest", 2)
     return manifest, canonical_manifest_bytes(manifest)
 
 
@@ -323,23 +350,32 @@ def write_exclusive(path: Path, data: bytes, mode: int) -> None:
         os.close(descriptor)
 
 
-def acquire_archive(manifest: dict[str, Any], archive_override: Path | None, cache_root: Path, uid: int, stop: Path | None) -> Path:
+def acquire_archive(manifest: dict[str, Any], archive_override: Path | None, cache_root: Path, uid: int, stop: Path | None, repository_root: Path | None) -> Path:
     source = manifest["source"]
     if archive_override is not None:
         archive = archive_override
         inspect_entry(archive, "file", 0o600, uid, "test archive")
+    elif manifest["schemaVersion"] == 2:
+        if repository_root is None:
+            fail("schema-v2 repository source requires a trusted repository root", 2)
+        archive = repository_root / source["path"]
+        try:
+            archive.relative_to(repository_root)
+        except ValueError:
+            fail("schema-v2 repository source escapes its trusted root", 2)
+        metadata = archive.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+            fail("schema-v2 repository source must be a regular non-symlink file")
+        if metadata.st_uid != uid or metadata.st_nlink != 1 or mode_of(metadata) & 0o022:
+            fail("schema-v2 repository source metadata is unsafe")
     else:
         ensure_private_directory(cache_root, uid, stop)
-        # Content-addressed cache key: two manifests sharing an asset name
-        # cannot collide, and a stale or planted file cannot pin the name.
         archive = cache_root / f"{source['sha256']}-{source['asset']}"
         if not archive.exists() and not archive.is_symlink():
             temporary = cache_root / f".{source['asset']}.part-{os.getpid()}"
             if temporary.exists() or temporary.is_symlink():
                 fail("download staging path already exists")
             info("downloading pinned sqlite-vec Linux ARM64 archive")
-            # --proto limits the initial transfer; --proto-redir limits what a
-            # redirect may switch to (GitHub release assets redirect once).
             command = [
                 "curl", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
                 "--fail", "--location", "--connect-timeout", "10", "--max-time", "300",
@@ -363,8 +399,6 @@ def acquire_archive(manifest: dict[str, Any], archive_override: Path | None, cac
                 temporary.unlink(missing_ok=True)
         inspect_entry(archive, "file", 0o600, uid, "cached runtime archive")
         if sha256_file(archive) != source["sha256"]:
-            # Never leave a wrong-digest file where it would block every later
-            # run; the failure below still refuses this run.
             archive.unlink(missing_ok=True)
             info("removed a cached runtime archive whose digest did not match")
     if sha256_file(archive) != source["sha256"]:
@@ -438,9 +472,9 @@ def populate_staging(staging: Path, archive: Path, manifest: dict[str, Any], man
     validate_generation(staging, manifest, manifest_bytes, uid)
 
 
-def selector_bytes(generation: str, manifest_digest: str) -> bytes:
+def selector_bytes(generation: str, manifest_digest: str, schema_version: int) -> bytes:
     value = {
-        "schemaVersion": SELECTOR_SCHEMA_VERSION,
+        "schemaVersion": schema_version,
         "generation": generation,
         "manifestSha256": manifest_digest,
     }
@@ -458,28 +492,49 @@ def validate_selector(selector: Path, generations: Path, trusted: dict[str, tupl
     except (OSError, UnicodeError, json.JSONDecodeError):
         fail("runtime selector is malformed")
     value = exact_keys(value, {"schemaVersion", "generation", "manifestSha256"}, "runtime selector")
-    if value["schemaVersion"] != SELECTOR_SCHEMA_VERSION:
+    if value["schemaVersion"] not in SELECTOR_SCHEMA_VERSIONS:
         fail("runtime selector schema is unsupported")
     generation = value["generation"]
     digest = value["manifestSha256"]
     if generation not in trusted or not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
         fail("runtime selector references an untrusted generation")
     manifest, manifest_bytes = trusted[generation]
+    if value["schemaVersion"] != manifest["schemaVersion"]:
+        fail("runtime selector schema does not match its generation")
     if digest != sha256_bytes(manifest_bytes):
         fail("runtime selector manifest digest mismatch")
     validate_generation(generations / generation, manifest, manifest_bytes, uid)
     return generation
 
 
-def atomic_select(root: Path, selector: Path, generation: str, manifest_digest: str, uid: int) -> None:
+def atomic_select(root: Path, selector: Path, generation: str, manifest_digest: str, schema_version: int, uid: int) -> None:
     temporary = root / f".current-generation-{os.getpid()}"
     if temporary.exists() or temporary.is_symlink():
         fail("selector staging path already exists")
     try:
-        write_exclusive(temporary, selector_bytes(generation, manifest_digest), 0o600)
+        write_exclusive(temporary, selector_bytes(generation, manifest_digest, schema_version), 0o600)
         os.replace(temporary, selector)
         fsync_directory(root)
         inspect_entry(selector, "file", 0o600, uid, "runtime selector")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def activate_mutation_boundary(root: Path, generation: str, uid: int) -> None:
+    marker = root.parent / "mutation-boundary-required"
+    desired = f"{generation}\n".encode()
+    if marker.exists() or marker.is_symlink():
+        inspect_entry(marker, "file", 0o600, uid, "mutation-boundary activation marker")
+        if marker.read_bytes() == desired:
+            return
+    temporary = root.parent / f".mutation-boundary-required-{os.getpid()}"
+    if temporary.exists() or temporary.is_symlink():
+        fail("mutation-boundary activation staging path already exists")
+    try:
+        write_exclusive(temporary, desired, 0o600)
+        os.replace(temporary, marker)
+        fsync_directory(root.parent)
+        inspect_entry(marker, "file", 0o600, uid, "mutation-boundary activation marker")
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -509,6 +564,7 @@ def install_runtime(
     archive_override: Path | None = None,
     failpoint: str | None = None,
     expected_uid: int | None = None,
+    repository_root: Path | None = None,
  ) -> int:
     """Install one target manifest using an explicit trusted-manifest set.
 
@@ -531,7 +587,7 @@ def install_runtime(
     root_canonical = root.resolve(strict=False)
     cache_canonical = cache_root.resolve(strict=False)
     try:
-        root_canonical.relative_to(trusted_anchor)
+        root_canonical.parent.relative_to(trusted_anchor)
     except ValueError:
         fail("runtime installation root must remain under the trusted user home", 2)
     for prohibited in prohibited_roots:
@@ -547,6 +603,36 @@ def install_runtime(
     except ValueError:
         pass
 
+    # An absent runtime is the preactivation signal. For a first P5 install,
+    # keep the entire tree private until a validated selector is in place.
+    # Never treat a damaged existing root as an unactivated installation.
+    def install_at(path: Path) -> int:
+        return install_generation(
+            path, root, trusted_anchor, uid, trusted, manifest, manifest_bytes,
+            archive_override, cache_root, repository_root, failpoint,
+        )
+
+    if manifest["schemaVersion"] == 2 and not root.exists() and not root.is_symlink():
+        ensure_private_directory(root.parent, uid, trusted_anchor)
+        # Until publication there is no shared install.lock. Serialize
+        # initial publishers on the private parent and recheck under lock.
+        parent_fd = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(parent_fd, fcntl.LOCK_EX)
+            if not root.exists() and not root.is_symlink():
+                with tempfile.TemporaryDirectory(prefix=".initial-", dir=root.parent) as temporary:
+                    return install_at(Path(temporary) / "runtime")
+        finally:
+            os.close(parent_fd)
+    return install_at(root)
+
+
+def install_generation(
+    root: Path, destination: Path, trusted_anchor: Path, uid: int,
+    trusted: dict[str, tuple[dict[str, Any], bytes]], manifest: dict[str, Any],
+    manifest_bytes: bytes, archive_override: Path | None, cache_root: Path,
+    repository_root: Path | None, failpoint: str | None,
+) -> int:
     ensure_private_directory(root, uid, trusted_anchor)
     generations = root / "generations"
     ensure_private_directory(generations, uid, root)
@@ -581,7 +667,7 @@ def install_runtime(
             validate_generation(generation_path, manifest, manifest_bytes, uid)
             reused = True
         else:
-            archive = acquire_archive(manifest, archive_override, cache_root, uid, trusted_anchor)
+            archive = acquire_archive(manifest, archive_override, cache_root, uid, trusted_anchor, repository_root)
             staging = Path(tempfile.mkdtemp(prefix=f".staging-{manifest['generation']}-", dir=generations))
             os.chmod(staging, 0o700)
             try:
@@ -602,12 +688,31 @@ def install_runtime(
             reused = False
 
         manifest_digest = sha256_bytes(manifest_bytes)
-        desired_selector = selector_bytes(manifest["generation"], manifest_digest)
+        desired_selector = selector_bytes(manifest["generation"], manifest_digest, manifest["schemaVersion"])
         if selected_before == manifest["generation"] and selector.read_bytes() == desired_selector:
             skip("digest-attested expertise runtime generation already selected")
         else:
-            atomic_select(root, selector, manifest["generation"], manifest_digest, uid)
+            atomic_select(root, selector, manifest["generation"], manifest_digest, manifest["schemaVersion"], uid)
         validate_selector(selector, generations, trusted, uid)
+        if root != destination:
+            # The lock travels with the published directory. A concurrent
+            # winner has a nonempty root and cannot be replaced by rename.
+            os.rename(root, destination)
+            root = destination
+            fsync_directory(root.parent)
+            generations = root / "generations"
+            generation_path = generations / manifest["generation"]
+        if manifest["schemaVersion"] == 2:
+            activate_mutation_boundary(root, manifest["generation"], uid)
+            for superseded in sorted(generations.iterdir()):
+                if superseded.name == manifest["generation"]:
+                    continue
+                if not superseded.is_dir() or superseded.is_symlink() or superseded.name not in trusted:
+                    fail("runtime generations inventory contains an untrusted entry")
+                info(f"pruning superseded runtime generation {superseded.name}")
+                shutil.rmtree(superseded)
+            fsync_directory(generations)
+        validate_generation(generation_path, manifest, manifest_bytes, uid)
         if reused:
             ok("validated existing digest-attested expertise runtime generation")
         else:
@@ -656,6 +761,7 @@ def main() -> int:
         observed_platform=observed,
         trusted_anchor=trusted_home,
         prohibited_roots=[repo_root, trusted_home / ".cache"],
+        repository_root=repo_root,
     )
 
 

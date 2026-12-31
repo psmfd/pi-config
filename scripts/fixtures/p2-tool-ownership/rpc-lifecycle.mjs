@@ -20,6 +20,22 @@ const child = spawn(
   ["--mode", "rpc", "--no-session", ...extensions.flatMap((e) => ["-e", e])],
   { stdio: ["pipe", "pipe", "pipe"], env: process.env },
 );
+// The harness's wall-clock cap (scripts/lib/probe-cap.sh) delivers SIGTERM to
+// this client, not to pi. pi exits on RPC stdin EOF once this process dies;
+// forwarding the signal makes teardown independent of pipe-close timing and
+// lets pi run its own handler, with SIGKILL as the fallback inside the cap's
+// grace.
+process.on("SIGTERM", () => {
+  child.kill("SIGTERM");
+  const fallback = setTimeout(() => {
+    child.kill("SIGKILL");
+    process.exit(143);
+  }, 2_000);
+  child.once("exit", () => {
+    clearTimeout(fallback);
+    process.exit(143);
+  });
+});
 let nextId = 1;
 const pending = new Map();
 let stderr = "";

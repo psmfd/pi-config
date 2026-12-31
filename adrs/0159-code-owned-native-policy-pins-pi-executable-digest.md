@@ -10,6 +10,17 @@ date: 2026-09-04
 - **Amends:** [ADR-0157](0157-provenance-checked-final-expertise-mutation-executors.md), [ADR-0158](0158-manifest-carried-vendored-runtime-generation.md)
 - **Related:** [#4](https://github.com/psmfd/pi-config/issues/4), #1102, #1105, #1107, PR #1104, [ADR-0156](0156-capability-confined-native-expertise-loading.md), [`agent/vendor/expertise-runtime/README.md`](../agent/vendor/expertise-runtime/README.md), [`scripts/fixtures/p4-native-preflight/README.md`](../scripts/fixtures/p4-native-preflight/README.md)
 
+> **Amended by [ADR-0160](0160-full-manifest-final-mutation-generation.md)**
+> (2026-09-08): the single P4 constant now pins schema-v2's full-manifest
+> generation; selector migration and pruning resolve #1102/#1105.
+>
+> **Re-measured (2026-09-09, #1109):**
+> pi `v0.85.1-psmfd.1`, executable digest
+> `71fdf7c8aacb6c7e30f8fbee720df89e3a4d8e64a05eb01dd3192ef22cadd901` at
+> `.cache/pi_config/pi-v0.85.1-psmfd.1/pi/pi`; Bun, SQLite, glibc, and the ELF
+> profile unchanged; generation `v2-linux-arm64-expertise-runtime-057e9e136ee6`
+> via `linux-arm64-v3.json`.
+
 ## Context and problem statement
 
 ADR-0156 requires the A2/P4 preflight to pin "the pi/Bun compatibility

@@ -15,13 +15,23 @@
 # Every pi invocation reads stdin from /dev/null: pi in json mode blocks on an
 # inherited interactive or pipe stdin, and this probe is never interactive.
 #
+# Every pi invocation also runs under the wall-clock cap from
+# scripts/lib/probe-cap.sh (ADR-0164, #1155): P2_PROBE_TIMEOUT (default 180 s;
+# the RPC client's own per-request budget can legitimately reach 150 s) with
+# PROBE_CAP_GRACE as the SIGKILL grace, and a 30 s cap on the version probe.
+# An expiry fails the probe with its captured output, and the later pi probes
+# are then not evaluated, so a systemic hang costs one cap plus grace. GNU
+# timeout is required on Linux; elsewhere the probes run uncapped with a WARN.
+# P2_KEEP_SCRATCH=1 retains the scratch tree for inspection.
+#
 # bash 3.2 (macOS system bash) is the floor: no mapfile, associative arrays,
 # or case-modification expansions are used.
 #
 # Generation-coupled pins (docs/vendor-updates.md checklist row 8). A pi bump
 # re-validates each; a changed contract shape is an ADR-0157 review item:
 #   - EXPECTED_HASHLINE_METADATA_SHA256 (re-pin procedure at its definition);
-#   - the built-in write result text ("Successfully wrote N bytes to ...");
+#   - the built-in write result text ("Successfully wrote to ..." since pi 0.85.0,
+#     earendil-works/pi#8979 removed the byte count; was "Successfully wrote N bytes to ...");
 #   - the built-in bash result shape (single text content block);
 #   - pi's startup diagnostic 'Tool "<name>" conflicts with';
 #   - hashline's edit result/details shape (anchors text, diff, classification);
@@ -30,6 +40,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/probe-cap.sh
+. "$ROOT_DIR/scripts/lib/probe-cap.sh"
 VERSION_FILE="$ROOT_DIR/agent/vendor/pi/VERSION"
 if [[ ! -s "$VERSION_FILE" ]]; then
   printf 'ERROR [env] pinned pi version file missing or empty: %s\n' "$VERSION_FILE" >&2
@@ -59,7 +71,14 @@ HASHLINE="$ROOT_DIR/agent/extensions/hashline-edit/index.ts"
 #     | sha256sum | awk '{print $1}'
 EXPECTED_HASHLINE_METADATA_SHA256="9184738dffff947234ef3d492321bfa4989063f62dbd905166af6b93f371a7c5"
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/pi-p2-ownership.XXXXXX")"
-trap 'rm -rf "$SCRATCH"' EXIT
+cleanup() {
+  if [[ "${P2_KEEP_SCRATCH:-0}" == "1" ]]; then
+    printf 'INFO  scratch retained (P2_KEEP_SCRATCH=1): %s\n' "$SCRATCH"
+    return 0
+  fi
+  rm -rf "$SCRATCH" || printf 'WARN  [cleanup] scratch removal incomplete: %s\n' "$SCRATCH" >&2
+}
+trap cleanup EXIT
 # An interrupted run must still reach the EXIT trap so the scratch tree and
 # any pi children it holds are removed.
 trap 'exit 130' INT
@@ -119,8 +138,31 @@ fi
 SAFE_PATH="/usr/local/bin:/usr/bin:/bin"
 RUN_USER="$(id -un)"
 
+# Wall-clock cap (scripts/lib/probe-cap.sh). The prefix is spliced before
+# `env -i` in clean_env: one splice point covers every launch, the binary was
+# resolved by absolute path before the scrub, and env execs pi as timeout's
+# direct child.
+P2_PROBE_TIMEOUT="${P2_PROBE_TIMEOUT:-180}"
+probe_cap_validate P2_PROBE_TIMEOUT "$P2_PROBE_TIMEOUT" || exit 2
+if ! probe_cap_resolve; then
+  case "$(uname -s)" in
+    Linux)
+      env_error "GNU timeout (coreutils) unavailable: $(probe_cap_missing_reason); installed-pi probes run under a wall-clock cap on Linux"
+      exit 2 ;;
+    *) warn "GNU timeout unavailable on $(uname -s); $PROBE_CAP_UNCAPPED_TOKEN (P2_PROBE_TIMEOUT has no effect)" ;;
+  esac
+fi
+probe_cap_prefix "$P2_PROBE_TIMEOUT" || exit 2
+probe_cap_outcome=evaluated   # evaluated | expired | skipped, for the last probe
+probe_cap_status=0
+probe_cap_elapsed=0
+probe_cap_started=0
+probe_cap_expired_by=""
+probe_cap_not_evaluated=0
+
 clean_env() {
-  env -i \
+  # shellcheck disable=SC2086  # deliberate: the cap prefix is a validated word list; empty when uncapped
+  $PROBE_CAP_PREFIX env -i \
     HOME="$SCRATCH/home" \
     PATH="$SAFE_PATH" \
     TMPDIR="$SCRATCH/tmp" \
@@ -140,10 +182,17 @@ if [[ -z "$PI_BIN" || ! -x "$PI_BIN" ]]; then
   exit 2
 fi
 
-if ! actual_pi_version="$(clean_env "$PI_BIN" --version 2>/dev/null </dev/null | head -n 1)"; then
-  env_error "pi at $PI_BIN failed to report its version"
+# The version probe is captured to a file, not a pipe: a pipe would keep the
+# harness waiting on any descendant that outlives the capped pi.
+probe_cap_prefix 30 || exit 2
+version_status=0
+( clean_env "$PI_BIN" --version; exit $? ) </dev/null >"$SCRATCH/pi-version.out" 2>/dev/null || version_status=$?
+probe_cap_prefix "$P2_PROBE_TIMEOUT" || exit 2
+if [[ "$version_status" -ne 0 ]]; then
+  env_error "pi at $PI_BIN failed to report its version ($(probe_cap_exit_note "$version_status"); a 30 s cap applies)"
   exit 2
 fi
+actual_pi_version="$(head -n 1 "$SCRATCH/pi-version.out")"
 expected_cli_version="${EXPECTED_PI_VERSION#v}"
 expected_cli_version="${expected_cli_version%%-*}"
 # Canonical path of $1. Prefers readlink -f (probed, as validate.sh does);
@@ -193,11 +242,39 @@ pass "installed pi matches $EXPECTED_PI_VERSION"
 #   collision-tool   P2_COLLISION_TOOL for the collision fixture ("" = none);
 #                    passed through env -i explicitly, which would drop it
 # Remaining args go to pi before the snapshot command (-e paths, --approve).
+# p2_probe_begin <label>: once a probe has expired, later probes are not
+# launched; each records itself as not evaluated so the summary stays honest.
+p2_probe_begin() {
+  probe_cap_status=0; probe_cap_elapsed=0
+  if [[ -n "$probe_cap_expired_by" ]]; then
+    probe_cap_outcome=skipped
+    probe_cap_not_evaluated=$((probe_cap_not_evaluated + 1))
+    fail "$1 probe not evaluated: $probe_cap_expired_by exceeded the ${P2_PROBE_TIMEOUT}s cap earlier in this run"
+    return 1
+  fi
+  probe_cap_outcome=evaluated
+  probe_cap_started=$SECONDS
+  return 0
+}
+# p2_probe_end <label> <stderr-file> <stdout-file>: classifies an expiry after
+# the capped subshell and returns the probe's exit status.
+p2_probe_end() {
+  probe_cap_elapsed=$((SECONDS - probe_cap_started))
+  if probe_timed_out "$probe_cap_status" "$probe_cap_elapsed" "$P2_PROBE_TIMEOUT"; then
+    probe_cap_outcome=expired
+    probe_cap_expired_by="$1"
+    probe_diagnostics "$1" "$2" "$3"
+    fail "$1 probe exceeded ${P2_PROBE_TIMEOUT}s and was killed ($(probe_cap_exit_note "$probe_cap_status") after ${probe_cap_elapsed}s; P2_PROBE_TIMEOUT adjusts the cap)"
+  fi
+  return "$probe_cap_status"
+}
+
 run_snapshot() {
   local overrides_flag="$1" boundary_flag="$2" skip_confinement_flag="$3" hashline_flag="$4"
   local output="$5" label="$6" cwd="${7:-$SCRATCH}" collision_tool_name="${8:-}"
   shift 8
   : >"$output"
+  p2_probe_begin "$label" || return 99
   (
     cd "$cwd"
     clean_env \
@@ -210,7 +287,9 @@ run_snapshot() {
       P2_COLLISION_TOOL="$collision_tool_name" \
       P2_PROBE_OUT="$output" \
       "$PI_BIN" --mode json --no-session "$@" "/p2-snapshot $label"
-  ) </dev/null >"$SCRATCH/$label.stdout" 2>"$SCRATCH/$label.stderr"
+    exit $?
+  ) </dev/null >"$SCRATCH/$label.stdout" 2>"$SCRATCH/$label.stderr" || probe_cap_status=$?
+  p2_probe_end "$label" "$SCRATCH/$label.stderr" "$SCRATCH/$label.stdout"
 }
 
 # Snapshot files are JSONL. Every assertion slurps the file and requires
@@ -278,10 +357,11 @@ assert_refused() {
 run_or_fail() {
   local label="$1" stderr_file="$2"
   shift 2
-  if ! "$@"; then
-    fail "$label exited non-zero"
-    sed -n '1,20p' "$stderr_file" >&2
-  fi
+  if "$@"; then return 0; fi
+  # An expired or not-evaluated probe has already reported itself.
+  [[ "$probe_cap_outcome" == evaluated ]] || return 0
+  fail "$label exited non-zero"
+  sed -n '1,20p' "$stderr_file" >&2
 }
 
 # shellcheck disable=SC2329  # invoked indirectly through run_or_fail
@@ -291,6 +371,7 @@ run_tool_call() {
   local marker="$SCRATCH/$label.marker"
   : >"$events"
   : >"$marker"
+  p2_probe_begin "$label" || return 99
   (
     cd "$SCRATCH"
     clean_env \
@@ -307,7 +388,9 @@ run_tool_call() {
         --provider p2-faux --model p2-tool-call \
         -e "$HASHLINE" -e "$FIXTURE" -e "$TOOL_PROVIDER" \
         "run the deterministic $tool fixture"
-  ) </dev/null >"$events" 2>"$SCRATCH/$label.stderr"
+    exit $?
+  ) </dev/null >"$events" 2>"$SCRATCH/$label.stderr" || probe_cap_status=$?
+  p2_probe_end "$label" "$SCRATCH/$label.stderr" "$events"
 }
 
 baseline="$SCRATCH/baseline.jsonl"
@@ -387,8 +470,12 @@ assert_refused "$bypass" \
 
 for collision_tool in write edit bash; do
   collision_late="$SCRATCH/collision-$collision_tool-late.jsonl"
-  if run_snapshot 1 1 0 1 "$collision_late" "collision-$collision_tool-late" \
-    "" "$collision_tool" -e "$HASHLINE" -e "$FIXTURE" -e "$COLLISION"; then
+  collision_status=0
+  run_snapshot 1 1 0 1 "$collision_late" "collision-$collision_tool-late" \
+    "" "$collision_tool" -e "$HASHLINE" -e "$FIXTURE" -e "$COLLISION" || collision_status=$?
+  if [[ "$probe_cap_outcome" != evaluated ]]; then
+    : # a killed or unevaluated probe proves nothing about the collision; already reported
+  elif [[ "$collision_status" -eq 0 ]]; then
     fail "later same-name $collision_tool collision was accepted"
   elif grep -Fq "Tool \"$collision_tool\" conflicts with" \
     "$SCRATCH/collision-$collision_tool-late.stderr"; then
@@ -403,8 +490,12 @@ for collision_tool in write edit bash; do
   else
     early_extensions=(-e "$HASHLINE" -e "$COLLISION" -e "$FIXTURE")
   fi
-  if run_snapshot 1 1 0 1 "$collision_early" "collision-$collision_tool-early" \
-    "" "$collision_tool" "${early_extensions[@]}"; then
+  collision_status=0
+  run_snapshot 1 1 0 1 "$collision_early" "collision-$collision_tool-early" \
+    "" "$collision_tool" "${early_extensions[@]}" || collision_status=$?
+  if [[ "$probe_cap_outcome" != evaluated ]]; then
+    :
+  elif [[ "$collision_status" -eq 0 ]]; then
     fail "earlier same-name $collision_tool collision was accepted"
   elif grep -Fq "Tool \"$collision_tool\" conflicts with" \
     "$SCRATCH/collision-$collision_tool-early.stderr"; then
@@ -422,9 +513,13 @@ project_collision="$SCRATCH/project-collision"
 mkdir -p "$project_collision/.pi/extensions"
 cp "$COLLISION" "$project_collision/.pi/extensions/collision-extension.js"
 for collision_tool in write edit bash; do
-  if run_snapshot 1 1 0 1 "$SCRATCH/project-$collision_tool.jsonl" \
+  collision_status=0
+  run_snapshot 1 1 0 1 "$SCRATCH/project-$collision_tool.jsonl" \
     "project-$collision_tool" "$project_collision" "$collision_tool" \
-    --approve -e "$HASHLINE" -e "$FIXTURE"; then
+    --approve -e "$HASHLINE" -e "$FIXTURE" || collision_status=$?
+  if [[ "$probe_cap_outcome" != evaluated ]]; then
+    :
+  elif [[ "$collision_status" -eq 0 ]]; then
     fail "trusted project same-name $collision_tool collision was accepted"
   elif grep -Fq "Tool \"$collision_tool\" conflicts with" \
     "$SCRATCH/project-$collision_tool.stderr"; then
@@ -441,6 +536,7 @@ done
 run_rpc_scenario() {
   local scenario="$1" label="$2" overrides_flag="$3" hashline_flag="$4"
   shift 4
+  p2_probe_begin "$label" || return 99
   (
     cd "$SCRATCH"
     clean_env \
@@ -452,7 +548,9 @@ run_rpc_scenario() {
       SKIP_BASH_CONFINEMENT=0 \
       P2_PROBE_OUT="$SCRATCH/$label.jsonl" \
       "$NODE_BIN" "$RPC_CLIENT" --scenario "$scenario" "$PI_BIN" "$@"
-  ) </dev/null >"$SCRATCH/$label.stdout" 2>"$SCRATCH/$label.stderr"
+    exit $?
+  ) </dev/null >"$SCRATCH/$label.stdout" 2>"$SCRATCH/$label.stderr" || probe_cap_status=$?
+  p2_probe_end "$label" "$SCRATCH/$label.stderr" "$SCRATCH/$label.stdout"
 }
 
 lifecycle="$SCRATCH/lifecycle.jsonl"
@@ -556,7 +654,7 @@ if [[ "$(cat "$SCRATCH/write-canary.txt")" == "p2-write-content" ]] &&
    grep -Fxq 'write:mkdir' "$SCRATCH/tool-write.marker" &&
    grep -Fxq 'write:writeFile' "$SCRATCH/tool-write.marker" &&
    jq -e 'select(.type == "tool_execution_end" and .toolName == "write" and
-     .isError == false and .result == {content:[{type:"text",text:"Successfully wrote 16 bytes to write-canary.txt"}]})' \
+     .isError == false and .result == {content:[{type:"text",text:"Successfully wrote to write-canary.txt"}]})' \
      "$SCRATCH/tool-write.events.jsonl" >/dev/null; then
   pass "real write tool call preserves result contract and disk effect"
 else
@@ -595,6 +693,9 @@ else
   fail "real hashline edit call contract or disk effect failed"
 fi
 
+if [[ -n "$probe_cap_expired_by" ]]; then
+  printf 'INFO  cap expired at %s; %d later pi probe(s) not evaluated\n' "$probe_cap_expired_by" "$probe_cap_not_evaluated"
+fi
 printf '%s\n' '=================================='
 if [[ "$errors" -eq 0 ]]; then
   printf 'PASS — %d errors, %d warnings\n' "$errors" "$warnings"

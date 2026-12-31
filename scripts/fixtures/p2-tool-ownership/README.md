@@ -18,7 +18,9 @@ which is what the harness's red-first legs rely on.
   definition from inside a handler, proving post-load replacement semantics.
 - `rpc-lifecycle.mjs` drives reload, session replacement, and active-tool changes
   (`--scenario lifecycle`) or the post-load registration sequence
-  (`--scenario late`) over the documented LF-delimited RPC protocol.
+  (`--scenario late`) over the documented LF-delimited RPC protocol. It
+  forwards the harness cap's SIGTERM to pi, with a SIGKILL fallback, so
+  teardown does not depend on pipe-close timing (ADR-0164).
 - `tool-call-provider.mjs` uses pi-ai's in-process faux provider to emit fixed
   tool calls without credentials or external network access.
 
